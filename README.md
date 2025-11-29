@@ -46,15 +46,59 @@ blindSchnorrMultiSigner/
 ### Prerequisites
 
 ```bash
-# Rust toolchain
+# Rust toolchain (1.70+)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source ~/.cargo/env
 
-# Foundry (for Solidity tests)
+# Foundry (for Solidity contracts)
 curl -L https://foundry.paradigm.xyz | bash
+source ~/.bashrc  # or restart terminal
 foundryup
 
-# circom-secq (for circuit compilation - optional)
-# The compiled circuits are already included in the repo
+# Node.js (for circom, 18+ recommended)
+# Install via nvm: https://github.com/nvm-sh/nvm
+nvm install 18 && nvm use 18
+
+# circom compiler (for circuit compilation)
+cargo install --git https://github.com/iden3/circom.git --tag v2.1.6
+```
+
+### Setup (after cloning)
+
+```bash
+# 1. Install Rust dependencies (automatic via Cargo.toml)
+cargo build --release
+
+# 2. Install Foundry dependencies (forge-std)
+cd contracts
+forge install foundry-rs/forge-std --no-commit
+cd ..
+
+# 3. Install circomlib (for Circom circuits)
+cd Blind-Schnorr-Signatures
+npm init -y 2>/dev/null || true
+npm install circomlib
+cd ..
+
+# 4. Compile Circom circuits (generates build/ directories)
+cd Blind-Schnorr-Signatures/BMuSig2
+mkdir -p build build_bn254
+circom bmusig2.circom --r1cs --wasm --sym -o build -l ../circomlib/circuits -l ..
+# For BN254 variant (if needed):
+# circom bmusig2.circom --r1cs --wasm --sym -o build_bn254 -l ../circomlib/circuits -l .. -p bn128
+cd ../..
+```
+
+### One-liner Setup
+
+```bash
+# Full setup after git clone
+cargo build --release && \
+cd contracts && forge install foundry-rs/forge-std --no-commit && cd .. && \
+cd Blind-Schnorr-Signatures && npm init -y 2>/dev/null; npm install circomlib && cd .. && \
+cd Blind-Schnorr-Signatures/BMuSig2 && mkdir -p build && \
+circom bmusig2.circom --r1cs --wasm --sym -o build -l ../circomlib/circuits -l .. && \
+cd ../..
 ```
 
 ### Build
