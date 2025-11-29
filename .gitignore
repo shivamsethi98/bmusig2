@@ -1,0 +1,43 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# PDF files (large documents)
+*.pdf
+
+# Node.js
+node_modules/
+package-lock.json
+
+# Circom build artifacts (regenerate with `circom`)
+**/build/
+**/build_*/
+**/witness.wtns
+**/witness_test.wtns
+*.r1cs
+*.sym
+*.wasm
+
+# Foundry - install with `forge install`
+/contracts/lib/
+/contracts/cache/
+/contracts/out/
+
+# circomlib - install with `npm install` or reference from package.json
+Blind-Schnorr-Signatures/circomlib/
+
+# Large files (use git-lfs for these if needed)
+*.ptau
+*.zkey
+*.json.gz

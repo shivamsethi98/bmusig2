@@ -1,0 +1,26 @@
+[package]
+name = "harness"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Internal Crates
+common = { path = "../common" }
+concurrent_schnorr = { path = "../schemes/concurrent_schnorr" }
+bm_sb = { path = "../schemes/bm_sb" }
+
+# Crypto
+ark-secp256k1 = "0.4.0"
+ark-ec = "0.4.0"
+ark-std = "0.4.0"
+rand = "0.8"
+
+# System Simulation
+tokio = { version = "1.32", features = ["full"] } # Async Runtime
+futures = "0.3"                                   # JoinAll
+clap = { version = "4.4", features = ["derive"] } # CLI Args
+std-semaphore = "0.1"                             # Concurrency Limiting (optional)
+
+[[bin]]
+name = "harness"
+path = "main.rs"

@@ -1,0 +1,21 @@
+[package]
+name = "bm_sb"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+common = { path = "../../common" }
+
+# Standard Curve only
+ark-secp256k1 = "0.4.0"
+ark-ff = "0.4.0"
+ark-ec = "0.4.0"
+ark-std = "0.4.0"
+ark-serialize = "0.4.0"
+
+# System
+async-trait = "0.1"
+serde = { version = "1.0", features = ["derive"] }
+rand = "0.8"
+sha2 = "0.10"
+bincode = "1.3"
