@@ -126,8 +126,12 @@ pub fn calculate_witness(
     // Create linker with runtime functions
     let mut linker = Linker::new(&engine);
     
-    // Add runtime.exceptionHandler
-    linker.func_wrap("runtime", "exceptionHandler", |code: i32| {
+    // Add runtime.exceptionHandler - uses Arc+Mutex to track error across threads
+    use std::sync::{Arc, Mutex};
+    let circuit_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let circuit_error_clone = circuit_error.clone();
+    
+    linker.func_wrap("runtime", "exceptionHandler", move |code: i32| {
         let err = match code {
             1 => "Signal not found",
             2 => "Too many signals set",
@@ -138,6 +142,9 @@ pub fn calculate_witness(
             _ => "Unknown error",
         };
         eprintln!("Circuit exception: {}", err);
+        if let Ok(mut guard) = circuit_error_clone.lock() {
+            *guard = Some(format!("Circuit exception (code {}): {}", code, err));
+        }
     }).map_err(|e| WitnessError(format!("Failed to add exceptionHandler: {}", e)))?;
     
     // Add runtime.printErrorMessage (no-op for now)
@@ -211,15 +218,25 @@ pub fn calculate_witness(
             let normalized = normalize(value, SECQ_PRIME);
             let limbs = bigint_to_limbs(&normalized, n32);
             
-            // Write value to shared memory (in reverse order as per JS implementation)
+            // Write value to shared memory
+            // JS uses big-endian array (MSB first) and writes arrFr[n32-1-j] at position j
+            // This puts LSB at position 0, MSB at position n32-1
+            // Our limbs are little-endian (LSB first), so we write limbs[j] at position j
             for j in 0..n32 {
-                write_shared_rw_memory.call(&mut store, (j as i32, limbs[n32 - 1 - j] as i32))
+                write_shared_rw_memory.call(&mut store, (j as i32, limbs[j] as i32))
                     .map_err(|e| WitnessError(format!("Failed to write memory: {}", e)))?;
             }
             
             // Set the input signal
             set_input_signal.call(&mut store, (h_msb as i32, h_lsb as i32, i as i32))
                 .map_err(|e| WitnessError(format!("Failed to set signal {}: {}", signal_name, e)))?;
+            
+            // Check for circuit error after each signal set
+            if let Ok(guard) = circuit_error.lock() {
+                if let Some(err) = guard.as_ref() {
+                    return Err(WitnessError(format!("Error setting signal '{}[{}]': {}", signal_name, i, err)));
+                }
+            }
         }
     }
     
@@ -234,14 +251,16 @@ pub fn calculate_witness(
             .map_err(|e| WitnessError(format!("Failed to get witness {}: {}", i, e)))?;
         
         // Read from shared memory
+        // Memory has LSB at position 0, MSB at position n32-1
+        // Read directly into little-endian limbs array
         let mut limbs = vec![0u32; n32];
         for j in 0..n32 {
             let val = read_shared_rw_memory.call(&mut store, j as i32)
                 .map_err(|e| WitnessError(format!("Failed to read memory: {}", e)))?;
-            limbs[n32 - 1 - j] = val as u32;
+            limbs[j] = val as u32;
         }
         
-        // Convert limbs to bytes (little-endian)
+        // Convert limbs to bytes (already little-endian)
         let mut bytes = [0u8; 32];
         for (k, limb) in limbs.iter().enumerate() {
             if k * 4 + 4 <= 32 {
@@ -249,6 +268,13 @@ pub fn calculate_witness(
             }
         }
         witness.push(bytes);
+    }
+    
+    // Check if circuit threw an exception during computation
+    if let Ok(guard) = circuit_error.lock() {
+        if let Some(err) = guard.as_ref() {
+            return Err(WitnessError(err.clone()));
+        }
     }
     
     Ok(witness)

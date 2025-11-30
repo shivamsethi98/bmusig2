@@ -14,8 +14,6 @@
 //!   rho, witness[8]
 
 // The spartan crate exposes lib as "libspartan"
-extern crate spartan as libspartan;
-
 use libspartan::{Instance, NIZKGens, NIZK, InputsAssignment, VarsAssignment};
 use circuit_reader::load_as_spartan_inst;
 use merlin::Transcript;
@@ -193,19 +191,6 @@ fn compute_witness(
         .collect();
     input.add_array("witness", &witness_strs);
     
-    // Debug: print key inputs
-    eprintln!("DEBUG: Circuit inputs:");
-    eprintln!("  X: [{}, {}]", bytes_to_decimal(&public_inputs.x_agg.0), bytes_to_decimal(&public_inputs.x_agg.1));
-    eprintln!("  R1: [{}, {}]", bytes_to_decimal(&public_inputs.r1.0), bytes_to_decimal(&public_inputs.r1.1));
-    eprintln!("  R2: [{}, {}]", bytes_to_decimal(&public_inputs.r2.0), bytes_to_decimal(&public_inputs.r2.1));
-    eprintln!("  b: {}", bytes_to_decimal(&public_inputs.b));
-    eprintln!("  c: {}", bytes_to_decimal(&public_inputs.c));
-    eprintln!("  C0: [{}, {}]", bytes_to_decimal(&public_inputs.c0.0), bytes_to_decimal(&public_inputs.c0.1));
-    eprintln!("  Cmsg: {}", bytes_to_decimal(&public_inputs.c_msg));
-    eprintln!("  ek: [{}, {}]", bytes_to_decimal(&public_inputs.ek.0), bytes_to_decimal(&public_inputs.ek.1));
-    eprintln!("  rho: {}", bytes_to_decimal(&witness_data.rho));
-    eprintln!("  witness: {:?}", witness_strs);
-    
     // Calculate witness using WASM
     let full_witness = witness::calculate_witness(&wasm_path, &input)
         .map_err(|e| format!("WASM witness calculation failed: {}", e))?;
@@ -233,9 +218,16 @@ pub fn prove(
         .ok_or("Generators not initialized.")?;
     
     // Build public inputs array (13 field elements)
-    // CRITICAL: Order must match circuit main component declaration:
-    //   {public [X, R1, R2, b, c, C0, Cmsg, ek]}
-    // Flattened: X[0], X[1], R1[0], R1[1], R2[0], R2[1], b, c, C0[0], C0[1], Cmsg, ek[0], ek[1]
+    // CRITICAL: Order must match circuit signal DECLARATION order (not the {public} list order):
+    //   signal input X[2];     -> indices 1-2
+    //   signal input R1[2];    -> indices 3-4
+    //   signal input R2[2];    -> indices 5-6
+    //   signal input b;        -> index 7
+    //   signal input c;        -> index 8
+    //   signal input Cmsg;     -> index 9
+    //   signal input C0[2];    -> indices 10-11
+    //   signal input ek[2];    -> indices 12-13
+    // Flattened: X[0], X[1], R1[0], R1[1], R2[0], R2[1], b, c, Cmsg, C0[0], C0[1], ek[0], ek[1]
     let mut pub_input_bytes: Vec<[u8; 32]> = Vec::new();
     pub_input_bytes.push(public_inputs.x_agg.0);
     pub_input_bytes.push(public_inputs.x_agg.1);
@@ -245,9 +237,9 @@ pub fn prove(
     pub_input_bytes.push(public_inputs.r2.1);
     pub_input_bytes.push(public_inputs.b);
     pub_input_bytes.push(public_inputs.c);
-    pub_input_bytes.push(public_inputs.c0.0);    // C0 before Cmsg!
+    pub_input_bytes.push(public_inputs.c_msg);    // Cmsg before C0!
+    pub_input_bytes.push(public_inputs.c0.0);
     pub_input_bytes.push(public_inputs.c0.1);
-    pub_input_bytes.push(public_inputs.c_msg);
     pub_input_bytes.push(public_inputs.ek.0);
     pub_input_bytes.push(public_inputs.ek.1);
     
@@ -259,6 +251,11 @@ pub fn prove(
     
     let vars = VarsAssignment::new(&witness_bytes)
         .map_err(|e| format!("Failed to create vars assignment: {:?}", e))?;
+    
+    // Check if witness satisfies the R1CS constraints before proving (debug)
+    if !inst.is_sat(&vars, &inputs).unwrap_or(false) {
+        return Err("Witness does not satisfy R1CS constraints!".to_string());
+    }
     
     // Generate the proof
     let mut transcript = Transcript::new(b"BMuSig2");
@@ -286,8 +283,15 @@ pub fn verify(
         .map_err(|e| format!("Failed to deserialize proof: {:?}", e))?;
     
     // Build public inputs array (same order as prove)
-    // CRITICAL: Order must match circuit main component declaration:
-    //   {public [X, R1, R2, b, c, C0, Cmsg, ek]}
+    // CRITICAL: Order must match circuit signal DECLARATION order (not the {public} list order):
+    //   signal input X[2];     -> indices 1-2
+    //   signal input R1[2];    -> indices 3-4
+    //   signal input R2[2];    -> indices 5-6
+    //   signal input b;        -> index 7
+    //   signal input c;        -> index 8
+    //   signal input Cmsg;     -> index 9
+    //   signal input C0[2];    -> indices 10-11
+    //   signal input ek[2];    -> indices 12-13
     let mut pub_input_bytes: Vec<[u8; 32]> = Vec::new();
     pub_input_bytes.push(public_inputs.x_agg.0);
     pub_input_bytes.push(public_inputs.x_agg.1);
@@ -297,9 +301,9 @@ pub fn verify(
     pub_input_bytes.push(public_inputs.r2.1);
     pub_input_bytes.push(public_inputs.b);
     pub_input_bytes.push(public_inputs.c);
-    pub_input_bytes.push(public_inputs.c0.0);    // C0 before Cmsg!
+    pub_input_bytes.push(public_inputs.c_msg);    // Cmsg before C0!
+    pub_input_bytes.push(public_inputs.c0.0);
     pub_input_bytes.push(public_inputs.c0.1);
-    pub_input_bytes.push(public_inputs.c_msg);
     pub_input_bytes.push(public_inputs.ek.0);
     pub_input_bytes.push(public_inputs.ek.1);
     

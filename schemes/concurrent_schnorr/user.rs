@@ -105,7 +105,7 @@ impl User {
         let r_effective = r1_agg + (r2_agg * b);
 
         // 4. Blind the Nonce: R' = R + alpha*G + beta*X
-        let g = Projective::generator();
+        let g = crate::protocol::circuit_generator();
         let r_prime = r_effective + (g * state.alpha) + (state.agg_key * state.beta);
 
         // 5. Compute Real Challenge c' = H_sig(X, R', m)
@@ -149,7 +149,7 @@ impl User {
         for (r1, r2) in signer_nonces { r1_agg += r1; r2_agg += r2; }
         let b = self.compute_nonce_coefficient(&state.agg_key, &r1_agg, &r2_agg, &state.message);
         let r_effective = r1_agg + (r2_agg * b);
-        let g = Projective::generator();
+        let g = crate::protocol::circuit_generator();
         let r_prime = r_effective + (g * state.alpha) + (state.agg_key * state.beta);
 
         // 2. Aggregate Partial Signatures: s_agg = Sum(s_i)

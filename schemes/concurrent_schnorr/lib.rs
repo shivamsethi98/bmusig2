@@ -1,13 +1,18 @@
 // BMuSig2 Blind Multi-Signature Scheme
 //
-// This crate implements the BMuSig2 protocol with BN254-based Groth16 NIZK.
+// This crate implements the BMuSig2 protocol with Spartan NIZK proofs.
 
 pub mod mock_zk;
-pub mod nizk_bn254;
+pub mod nizk;
+pub mod protocol;
+pub mod signer;
+pub mod user;
+pub mod witness;
 
-// BN254 NIZK exports
-pub use nizk_bn254::{
-    init_circuit_bn254, is_initialized_bn254, prove_bn254, verify_bn254,
-    BMuSig2ProofBN254, BMuSig2PublicInputsBN254, BMuSig2WitnessBN254,
-    to_limbs, point_to_limbs,
+// Re-export main types
+pub use protocol::{BMuSig2Signer, BMuSig2User};
+pub use nizk::{
+    init_circuit, is_initialized, prove, verify,
+    BMuSig2Proof, BMuSig2PublicInputs, BMuSig2Witness,
+    ark_point_to_bytes, ark_fr_to_bytes,
 };

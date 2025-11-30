@@ -28,7 +28,7 @@ impl Signer {
 
     // Round 1 Output: Public Nonces
     pub fn get_public_nonces(&self) -> (Projective, Projective) {
-        let g = Projective::generator();
+        let g = crate::protocol::circuit_generator();
         (g * self.state.r1, g * self.state.r2)
     }
 
