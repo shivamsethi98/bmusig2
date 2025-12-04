@@ -13,7 +13,7 @@
 //! - `signer`: Multi-signer implementation (Round 1: nonces, Round 2: partial sig)
 //! - `user`: Blind signature requester (encryption, blinding, proof generation)
 //! - `nizk`: Groth16 proof generation/verification using ark-circom
-//! - `poseidon`: Circomlib-compatible Poseidon hash
+//! - `poseidon`: Circomlib-compatible Poseidon hash (ported from spartan-ecdsa)
 //!
 //! # Usage:
 //! ```ignore
@@ -42,6 +42,8 @@
 //! let s = user.finalize_signature(&partial_sigs);
 //! ```
 
+pub mod bn254_consts;
+pub mod poseidon_bn254;
 pub mod nizk;
 pub mod poseidon;
 pub mod protocol;

@@ -50,6 +50,7 @@ rand = "0.8"
 hex = "0.4"
 thiserror = "1.0"
 once_cell = "1.18"            # Lazy static initialization
+lazy_static = "1.4"           # For Poseidon constants
 
 [dev-dependencies]
 criterion = "0.5"

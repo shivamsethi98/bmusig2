@@ -1,10 +1,12 @@
 //! Poseidon Hash with circomlib compatibility
 //!
-//! Uses light-poseidon with `new_circom()` for iden3/circomlib-compatible constants.
-//! This ensures Rust hashes match the circuit's Poseidon exactly.
+//! Uses light-poseidon for standard Poseidon (1-12 inputs).
+//! Uses our ported BN254 Poseidon for PoseidonEx (exposes full state).
 
 use ark_bn254::Fr;
 use light_poseidon::{Poseidon, PoseidonHasher as LightPoseidonHasher};
+
+use crate::poseidon_bn254;
 
 /// Poseidon hash wrapper using circomlib-compatible constants
 pub struct PoseidonHasher;
@@ -20,16 +22,33 @@ impl PoseidonHasher {
         poseidon.hash(&[*a, *b]).expect("Hash failed")
     }
 
-    /// Hash 3 elements (circomlib-compatible)
+    /// Hash 3 elements (circomlib-compatible) - uses native Poseidon(3), NOT sponge
     pub fn hash3(&self, a: &Fr, b: &Fr, c: &Fr) -> Fr {
         let mut poseidon = Poseidon::<Fr>::new_circom(3).expect("Failed to create Poseidon(3)");
         poseidon.hash(&[*a, *b, *c]).expect("Hash failed")
     }
 
-    /// Hash variable number of elements
+    /// Hash variable number of elements (uses sponge construction for >12 inputs)
     pub fn hash(&self, inputs: &[Fr]) -> Fr {
-        let mut poseidon = Poseidon::<Fr>::new_circom(inputs.len()).expect("Failed to create Poseidon");
-        poseidon.hash(inputs).expect("Hash failed")
+        if inputs.is_empty() {
+            return Fr::from(0u64);
+        }
+        // light-poseidon supports 1-12 inputs natively
+        if inputs.len() <= 12 {
+            let mut poseidon = Poseidon::<Fr>::new_circom(inputs.len()).expect("Failed to create Poseidon");
+            return poseidon.hash(inputs).expect("Hash failed");
+        }
+        
+        // Sponge construction for >12 inputs
+        let mut acc = {
+            let mut poseidon = Poseidon::<Fr>::new_circom(2).expect("Failed to create Poseidon(2)");
+            poseidon.hash(&[inputs[0], inputs[1]]).expect("Hash failed")
+        };
+        for inp in inputs.iter().skip(2) {
+            let mut poseidon = Poseidon::<Fr>::new_circom(2).expect("Failed to create Poseidon(2)");
+            acc = poseidon.hash(&[acc, *inp]).expect("Hash failed");
+        }
+        acc
     }
 }
 
@@ -39,8 +58,8 @@ impl Default for PoseidonHasher {
     }
 }
 
-/// PoseidonEx - for multi-output squeezing
-/// Note: circomlib's PoseidonEx uses a different construction than standard sponge
+/// PoseidonEx - for multi-output squeezing (like circom's PoseidonEx)
+/// Returns full sponge state after permutation
 pub struct PoseidonEx;
 
 impl PoseidonEx {
@@ -48,25 +67,11 @@ impl PoseidonEx {
         Self
     }
 
-    /// Hash 2 inputs and squeeze 3 outputs
-    /// This matches circomlib's PoseidonEx construction
+    /// Hash 2 inputs and return full 3-element state
+    /// This matches circomlib's PoseidonEx(2, 3) construction
+    /// Returns [state[0], state[1], state[2]] after the permutation
     pub fn hash_2_3(&self, input0: &Fr, input1: &Fr) -> [Fr; 3] {
-        // PoseidonEx squeezes from the sponge state
-        // For now, we chain hashes to produce multiple outputs
-        // This should match the circuit's PoseidonEx behavior
-        let mut poseidon = Poseidon::<Fr>::new_circom(2).expect("Failed to create Poseidon(2)");
-        
-        // First output is the standard hash
-        let out0 = poseidon.hash(&[*input0, *input1]).expect("Hash failed");
-        
-        // Subsequent outputs chain from previous
-        let mut poseidon2 = Poseidon::<Fr>::new_circom(2).expect("Failed to create Poseidon(2)");
-        let out1 = poseidon2.hash(&[out0, Fr::from(1u64)]).expect("Hash failed");
-        
-        let mut poseidon3 = Poseidon::<Fr>::new_circom(2).expect("Failed to create Poseidon(2)");
-        let out2 = poseidon3.hash(&[out1, Fr::from(2u64)]).expect("Hash failed");
-        
-        [out0, out1, out2]
+        poseidon_bn254::hash_full_state(&[*input0, *input1])
     }
 }
 
@@ -116,11 +121,34 @@ mod tests {
     }
 
     #[test]
-    fn test_poseidon_circom_known_value() {
-        // Test against known circomlib value
+    fn test_poseidon_ex_returns_full_state() {
+        let poseidon_ex = PoseidonEx::new();
+        let state = poseidon_ex.hash_2_3(&Fr::from(1u64), &Fr::from(2u64));
+        
+        // Verify we get 3 elements
+        println!("PoseidonEx state[0] = {:?}", state[0]);
+        println!("PoseidonEx state[1] = {:?}", state[1]);
+        println!("PoseidonEx state[2] = {:?}", state[2]);
+        
+        // All elements should be non-zero for non-trivial inputs
+        use ark_ff::Zero;
+        assert!(!state[0].is_zero());
+        assert!(!state[1].is_zero());
+        assert!(!state[2].is_zero());
+    }
+
+    #[test]
+    fn test_hash3_matches_circomlib() {
+        // circomlib Poseidon([1, 2, 3]) = 6542985608222806190361240322586112750744169038454362455181422643027100751666
+        use std::str::FromStr;
+        let expected = Fr::from_str("6542985608222806190361240322586112750744169038454362455181422643027100751666").unwrap();
+        
         let hasher = PoseidonHasher::new();
-        let h = hasher.hash2(&Fr::from(1u64), &Fr::from(2u64));
-        // Should produce the same hash as circomlib's Poseidon([1, 2])
-        println!("Poseidon(1, 2) = {:?}", h);
+        let result = hasher.hash3(&Fr::from(1u64), &Fr::from(2u64), &Fr::from(3u64));
+        
+        println!("Expected: {:?}", expected);
+        println!("Got:      {:?}", result);
+        
+        assert_eq!(result, expected, "hash3 must match circomlib Poseidon([1,2,3])");
     }
 }

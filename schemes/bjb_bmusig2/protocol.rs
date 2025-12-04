@@ -56,18 +56,120 @@ pub fn bjb_to_bn254(f: &BJBFr) -> BN254Fr {
     BN254Fr::from_le_bytes_mod_order(&bytes)
 }
 
-// ============================================================================
-// Curve Operations
-// ============================================================================
-
-/// Baby Jubjub generator point
-pub fn generator() -> EdwardsProjective {
-    EdwardsProjective::generator()
+/// Add two BN254 field elements and reduce modulo BJB scalar order
+/// This matches the circuit's add_mod_q computation exactly
+/// 
+/// The circuit does: (a + b) mod q_bjb where q_bjb = 2736030358979909402780800718157159386076813972158567259200215660948447373041
+/// We must compute the same thing in Rust
+pub fn add_mod_bjb_order(a: &BN254Fr, b: &BN254Fr) -> BN254Fr {
+    use num_bigint::BigUint;
+    use num_traits::Zero;
+    
+    // BJB scalar field order (251 bits)
+    let q_bjb = BigUint::parse_bytes(
+        b"2736030358979909402780800718157159386076813972158567259200215660948447373041",
+        10
+    ).unwrap();
+    
+    // Convert a and b to BigUint
+    let a_bytes = a.into_bigint().to_bytes_le();
+    let b_bytes = b.into_bigint().to_bytes_le();
+    let a_big = BigUint::from_bytes_le(&a_bytes);
+    let b_big = BigUint::from_bytes_le(&b_bytes);
+    
+    // Compute (a + b) mod q_bjb
+    let sum = a_big + b_big;
+    let result = sum % q_bjb;
+    
+    // Convert back to BN254Fr
+    let result_bytes = result.to_bytes_le();
+    BN254Fr::from_le_bytes_mod_order(&result_bytes)
 }
 
-/// Scalar multiplication with BJB scalar: scalar * point
+// ============================================================================
+// Curve Operations - Circomlib/Arkworks Isomorphism
+// ============================================================================
+//
+// CRITICAL: Circomlib and arkworks use ISOMORPHIC but differently parameterized curves!
+//
+// Circomlib Baby JubJub:  168700*x² + y² = 1 + 168696*x²y²  (a=168700, d=168696)
+// Arkworks ed_on_bn254:   x² + y² = 1 + d'*x²y²           (a=1, d'=168696/168700)
+//
+// The curves are isomorphic via: x_ark = sqrt(168700) * x_circ, y_ark = y_circ
+//
+// To use arkworks for scalar multiplication with circomlib circuit verification:
+// 1. Convert circomlib point to arkworks form
+// 2. Do scalar multiplication with arkworks (fast!)
+// 3. Convert result back to circomlib form for circuit
+
+use ark_ff::Field;
+use std::sync::OnceLock;
+
+// Circomlib Base8 generator coordinates
+const CIRCUIT_GX: &str = "5299619240641551281634865583518297030282874472190772894086521144482721001553";
+const CIRCUIT_GY: &str = "16950150798460657717958625567821834550301663161624707787222815936182638968203";
+
+// Cache sqrt(168700) and its inverse for efficient conversions
+static SQRT_A: OnceLock<BN254Fr> = OnceLock::new();
+static INV_SQRT_A: OnceLock<BN254Fr> = OnceLock::new();
+
+fn get_sqrt_a() -> BN254Fr {
+    *SQRT_A.get_or_init(|| {
+        BN254Fr::from(168700u64).sqrt().expect("168700 is a quadratic residue")
+    })
+}
+
+fn get_inv_sqrt_a() -> BN254Fr {
+    *INV_SQRT_A.get_or_init(|| {
+        get_sqrt_a().inverse().expect("sqrt(168700) is invertible")
+    })
+}
+
+/// Convert a circomlib point to arkworks form: x_ark = sqrt(168700) * x_circ
+#[inline]
+pub fn circ_to_ark(circ: &EdwardsAffine) -> EdwardsAffine {
+    EdwardsAffine::new_unchecked(get_sqrt_a() * circ.x, circ.y)
+}
+
+/// Convert an arkworks point to circomlib form: x_circ = x_ark / sqrt(168700)
+#[inline]
+pub fn ark_to_circ(ark: &EdwardsAffine) -> EdwardsAffine {
+    EdwardsAffine::new_unchecked(get_inv_sqrt_a() * ark.x, ark.y)
+}
+
+/// Baby Jubjub generator point in ARKWORKS form (for fast scalar multiplication)
+/// This is circomlib's Base8 transformed to arkworks coordinates
+pub fn generator() -> EdwardsProjective {
+    use num_bigint::BigUint;
+    use num_traits::Num;
+    
+    // Parse circomlib coordinates
+    let gx_int = BigUint::from_str_radix(CIRCUIT_GX, 10).unwrap();
+    let gy_int = BigUint::from_str_radix(CIRCUIT_GY, 10).unwrap();
+    
+    let gx_bytes = gx_int.to_bytes_le();
+    let gy_bytes = gy_int.to_bytes_le();
+    
+    let mut gx_arr = [0u8; 32];
+    let mut gy_arr = [0u8; 32];
+    gx_arr[..gx_bytes.len().min(32)].copy_from_slice(&gx_bytes[..gx_bytes.len().min(32)]);
+    gy_arr[..gy_bytes.len().min(32)].copy_from_slice(&gy_bytes[..gy_bytes.len().min(32)]);
+    
+    let gx_circ = BN254Fr::from_le_bytes_mod_order(&gx_arr);
+    let gy_circ = BN254Fr::from_le_bytes_mod_order(&gy_arr);
+    
+    // Transform to arkworks form: x_ark = sqrt(168700) * x_circ
+    let gx_ark = get_sqrt_a() * gx_circ;
+    let gy_ark = gy_circ; // y unchanged
+    
+    EdwardsProjective::from(EdwardsAffine::new_unchecked(gx_ark, gy_ark))
+}
+
+/// Scalar multiplication with BJB scalar, returning result in CIRCOMLIB form
+/// This is what you want for circuit verification!
 #[inline]
 pub fn scalar_mul(scalar: &BJBFr, point: &EdwardsProjective) -> EdwardsProjective {
+    // Point is already in arkworks form, multiply, result is in arkworks form
     *point * *scalar
 }
 
@@ -78,15 +180,28 @@ pub fn scalar_mul_bn254(scalar: &BN254Fr, point: &EdwardsProjective) -> EdwardsP
     *point * bjb_scalar
 }
 
+/// Convert affine point from internal arkworks form to circomlib form for circuit
+#[inline]
+pub fn to_circuit_affine(p: &EdwardsProjective) -> EdwardsAffine {
+    ark_to_circ(&p.into_affine())
+}
+
 /// Point addition (projective for speed)
 #[inline]
 pub fn point_add(a: &EdwardsProjective, b: &EdwardsProjective) -> EdwardsProjective {
     *a + *b
 }
 
-/// Convert projective to affine (do this only at the end!)
+/// Convert projective to affine in CIRCOMLIB form (for circuit verification)
+/// Use this when you need to pass points to the circuit!
 #[inline]
 pub fn to_affine(p: &EdwardsProjective) -> EdwardsAffine {
+    ark_to_circ(&p.into_affine())
+}
+
+/// Convert projective to affine in ARKWORKS form (for internal use)
+#[inline]
+pub fn to_ark_affine(p: &EdwardsProjective) -> EdwardsAffine {
     p.into_affine()
 }
 
@@ -228,7 +343,13 @@ impl BJBMuSig2User {
         // Derive blinding factors using PoseidonEx(2, 3)
         // Note: s_affine.x and s_affine.y are in BJB's Fq = BN254's Fr
         let poseidon_ex = PoseidonEx::new();
-        let [alpha, beta, msg_blind] = poseidon_ex.hash_2_3(&s_affine.x, &s_affine.y);
+        let state = poseidon_ex.hash_2_3(&s_affine.x, &s_affine.y);
+        
+        // Circuit uses: alpha = out[0], beta = out[1], msg_blind = out[2]
+        // Matching reference circuits (A2, A3) which use out[1] for beta
+        let alpha = state[0];
+        let beta = state[1];      // out[1] for beta (like reference circuits)
+        let msg_blind = state[2]; // out[2] for msg_blind
         
         self.alpha = Some(alpha);
         self.beta = Some(beta);
@@ -279,8 +400,10 @@ impl BJBMuSig2User {
         let hasher = PoseidonHasher::new();
         let c_prime = hasher.hash3(&r_prime_affine.x, &x.x, msg);
         
-        // c = c' + beta (mod BN254 order is automatic)
-        c_prime + beta
+        // c = c' + beta mod q_bjb (NOT mod BN254!)
+        // The circuit computes (c' + beta) mod q_bjb using BigInt arithmetic
+        // We must match this exactly
+        add_mod_bjb_order(&c_prime, &beta)
     }
 
     /// Prepare public inputs and witness for NIZK proof

@@ -672,6 +672,7 @@ dependencies = [
  "common",
  "criterion 0.5.1",
  "hex",
+ "lazy_static",
  "light-poseidon",
  "num-bigint",
  "num-traits",
