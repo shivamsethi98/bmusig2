@@ -1,0 +1,61 @@
+[package]
+name = "bjb_bmusig2"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+common = { path = "../../common" }
+
+# ============================================================================
+# 1. Core Algebra (Optimized for BN254) - arkworks 0.5.x
+# ============================================================================
+ark-bn254 = "0.5.0"           # The curve Groth16 runs on
+ark-ed-on-bn254 = "0.5.0"     # Baby Jubjub curve (embedded in BN254)
+ark-ec = "0.5.0"              # Trait definitions (Affine/Projective)
+ark-ff = "0.5.0"              # Finite Fields (Montgomery form)
+ark-std = "0.5.0"             # Standard library utilities
+ark-serialize = "0.5.0"       # Serialization
+
+# ============================================================================
+# 2. Proof System (Groth16)
+# ============================================================================
+ark-groth16 = "0.5.0"         # Prover/Verifier
+ark-snark = "0.5.0"           # SNARK traits
+ark-relations = "0.5.0"       # Constraint system definitions
+ark-crypto-primitives = { version = "0.5.0", features = ["sponge"] } # For internal use
+light-poseidon = "0.4.0"      # Circomlib-compatible Poseidon hash
+
+# ============================================================================
+# 3. Bridge (Connects Rust to .wasm/.r1cs files)
+# ============================================================================
+ark-circom = "0.5.0"          # Reads .r1cs and .wasm files from circom (updated for Rust 1.91+)
+
+# ============================================================================
+# 4. Parallelization (For speed)
+# ============================================================================
+rayon = "1.7"                 # Automatic multi-threading
+
+# ============================================================================
+# Utils
+# ============================================================================
+num-bigint = { version = "0.4", default-features = false }
+num-traits = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+bincode = "1.3"
+rand = "0.8"
+hex = "0.4"
+thiserror = "1.0"
+once_cell = "1.18"            # Lazy static initialization
+
+[dev-dependencies]
+criterion = "0.5"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+# Benchmark disabled until we create the file
+# [[bench]]
+# name = "proving_time"
+# harness = false

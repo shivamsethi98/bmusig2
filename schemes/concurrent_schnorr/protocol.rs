@@ -1264,4 +1264,125 @@ mod tests {
         assert_eq!(msg_fe, expected_fe, "SHA256 witness field elements don't match!");
         println!("✅ SHA256 witness matches circuit output!");
     }
+
+    #[test]
+    fn test_bmusig2_timing_benchmark() {
+        use crate::nizk;
+        use std::time::Instant;
+        
+        let mut rng = OsRng;
+        let g = circuit_generator();
+        
+        let workspace_root = std::env::current_dir()
+            .unwrap()
+            .parent().unwrap()
+            .parent().unwrap()
+            .to_string_lossy()
+            .to_string();
+        
+        let r1cs_path = std::path::Path::new(&workspace_root)
+            .join("Blind-Schnorr-Signatures/BMuSig2/build/bmusig2.r1cs");
+        if !r1cs_path.exists() {
+            println!("Skipping test: circuit not compiled");
+            return;
+        }
+        
+        // ===== CIRCUIT INITIALIZATION (one-time cost) =====
+        let init_start = Instant::now();
+        nizk::init_circuit(&workspace_root).expect("Failed to init circuit");
+        let init_time = init_start.elapsed();
+        println!("\n========== BMuSig2 TIMING BENCHMARK ==========");
+        println!("Circuit initialization: {:?}", init_time);
+        
+        // Setup 3 signers
+        let sk1 = Fr::rand(&mut rng);
+        let sk2 = Fr::rand(&mut rng);
+        let sk3 = Fr::rand(&mut rng);
+        
+        let pk1 = (g * sk1).into_affine();
+        let pk2 = (g * sk2).into_affine();
+        let pk3 = (g * sk3).into_affine();
+        let all_pks = vec![pk1, pk2, pk3];
+        
+        let mut signer1 = BMuSig2Signer::new(sk1);
+        let mut signer2 = BMuSig2Signer::new(sk2);
+        let mut signer3 = BMuSig2Signer::new(sk3);
+        
+        signer1.set_key_agg_coef(&all_pks);
+        signer2.set_key_agg_coef(&all_pks);
+        signer3.set_key_agg_coef(&all_pks);
+        
+        let message = b"Hello, BMuSig2!".to_vec();
+        let mut user = BMuSig2User::with_workspace(all_pks.clone(), message, workspace_root);
+        
+        // ===== PROTOCOL EXECUTION WITH TIMING =====
+        println!("\n--- Protocol Execution (3 signers) ---");
+        
+        // Step 1: User Init
+        let step1_start = Instant::now();
+        let init_msg = user.next_step(&[]).unwrap().unwrap();
+        let step1_time = step1_start.elapsed();
+        println!("User Init (encryption setup): {:?}", step1_time);
+        
+        // Step 2: Signers generate nonces
+        let step2_start = Instant::now();
+        let resp1 = signer1.handle_step(&init_msg).unwrap();
+        let signer1_nonce_time = step2_start.elapsed();
+        
+        let resp2_start = Instant::now();
+        let resp2 = signer2.handle_step(&init_msg).unwrap();
+        let signer2_nonce_time = resp2_start.elapsed();
+        
+        let resp3_start = Instant::now();
+        let resp3 = signer3.handle_step(&init_msg).unwrap();
+        let signer3_nonce_time = resp3_start.elapsed();
+        
+        println!("Signer 1 nonce generation: {:?}", signer1_nonce_time);
+        println!("Signer 2 nonce generation: {:?}", signer2_nonce_time);
+        println!("Signer 3 nonce generation: {:?}", signer3_nonce_time);
+        
+        // Step 3: User computes challenge + NIZK proof (THE EXPENSIVE STEP)
+        let step3_start = Instant::now();
+        let challenge_msg = user.next_step(&[resp1, resp2, resp3]).unwrap().unwrap();
+        let step3_time = step3_start.elapsed();
+        println!("\n*** USER PROOF GENERATION: {:?} ***", step3_time);
+        
+        // Step 4: Signers verify proof + generate partial sigs
+        let step4_start = Instant::now();
+        let sig1 = signer1.handle_step(&challenge_msg).unwrap();
+        let signer1_verify_sign_time = step4_start.elapsed();
+        
+        let sig2_start = Instant::now();
+        let sig2 = signer2.handle_step(&challenge_msg).unwrap();
+        let signer2_verify_sign_time = sig2_start.elapsed();
+        
+        let sig3_start = Instant::now();
+        let sig3 = signer3.handle_step(&challenge_msg).unwrap();
+        let signer3_verify_sign_time = sig3_start.elapsed();
+        
+        println!("\n*** SIGNER VERIFICATION + PARTIAL SIG ***");
+        println!("Signer 1 verify+sign: {:?}", signer1_verify_sign_time);
+        println!("Signer 2 verify+sign: {:?}", signer2_verify_sign_time);
+        println!("Signer 3 verify+sign: {:?}", signer3_verify_sign_time);
+        
+        // Step 5: User finalizes
+        let step5_start = Instant::now();
+        let result = user.next_step(&[sig1, sig2, sig3]).unwrap();
+        let step5_time = step5_start.elapsed();
+        println!("\nUser finalize (unblind): {:?}", step5_time);
+        
+        assert!(result.is_none());
+        
+        // ===== SUMMARY =====
+        let total_user_time = step1_time + step3_time + step5_time;
+        let avg_signer_time = (signer1_verify_sign_time + signer2_verify_sign_time + signer3_verify_sign_time) / 3;
+        
+        println!("\n========== SUMMARY ==========");
+        println!("Circuit init (one-time):     {:?}", init_time);
+        println!("Total USER time:             {:?}", total_user_time);
+        println!("  - Proof generation:        {:?}", step3_time);
+        println!("Avg SIGNER time (verify+sign): {:?}", avg_signer_time);
+        println!("Total protocol time:         {:?}", init_time + total_user_time + avg_signer_time * 3);
+        println!("================================\n");
+    }
 }
