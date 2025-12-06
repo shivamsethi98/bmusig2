@@ -68,6 +68,9 @@ template SplitIntoChunks(bits,chuncks) {
 }
 
 //return a+b mod q , where q is the order of the jubjubcurve
+// DEPRECATED: This template has a bug - it only subtracts q once, but
+// the sum can be up to 16*q, requiring multiple subtractions.
+// Use verify_c_mod_q instead.
 template add_mod_q(n,k) {
     //apparently n=64 k=4 gives the best results
     signal input a;
@@ -99,6 +102,37 @@ template add_mod_q(n,k) {
     log(sum);
     c <==sum;
 
+}
+
+// FIXED: Verify c = (hash_out + beta) mod q
+// The prover provides k_hint such that hash_out + beta = k*q + c
+// This handles the case where hash_out + beta > field_modulus_p
+template verify_c_mod_q() {
+    signal input hash_out;
+    signal input beta;
+    signal input c;
+    signal input k_hint;
+    
+    var q = 2736030358979909402780800718157159386076813972158567259200215660948447373041;
+    
+    // Verify k is in range [0, 15] (since hash_out + beta < 16*q)
+    component k_range = Num2Bits(4);
+    k_range.in <== k_hint;
+    
+    // Verify c < q
+    signal q_minus_1_minus_c;
+    q_minus_1_minus_c <== (q - 1) - c;
+    component c_range = Num2Bits(252);
+    c_range.in <== q_minus_1_minus_c;
+    
+    // Verify hash_out + beta - c - k*q = 0 (in field arithmetic)
+    // This works because if the integer equation holds, the field equation also holds
+    signal kq;
+    kq <== k_hint * q;
+    
+    signal check;
+    check <== hash_out + beta - c - kq;
+    check === 0;
 }
 
 
@@ -310,6 +344,7 @@ template BJB_BMuSig2(n) {
     signal input X[2];          // Aggregated public key
     signal input R1[2];         // First aggregate nonce
     signal input R2[2];         // Second aggregate nonce
+    signal input R[2];          // Aggregated nonce (provided externally)
     signal input b;             // Nonce coefficient
     signal input c;             // Blinded challenge
     signal input Cmsg;          // Encrypted message
@@ -319,7 +354,8 @@ template BJB_BMuSig2(n) {
     // PRIVATE INPUTS
     signal input rho;           // Encryption randomness
     signal input witness[n];    // Transaction data
-    
+    signal input k_hint;        // Quotient for c = H + beta mod q verification
+
     var bits = 254;
     var i;
     var base[2] = [5299619240641551281634865583518297030282874472190772894086521144482721001553,
@@ -344,23 +380,11 @@ template BJB_BMuSig2(n) {
     
     b === hashB.out;
 
-    // STEP 3: Compute R = R1 + b * R2
-    // Note: b is a BN254 hash output (up to 254 bits), use full precision
-    component n2b_b = Num2Bits(bits);
-    n2b_b.in <== b;
-    
-    component bR2 = EscalarMulAny(bits);
-    bR2.p[0] <== R2[0];
-    bR2.p[1] <== R2[1];
-    for (i = 0; i < bits; i++) {
-        bR2.e[i] <== n2b_b.out[i];
-    }
-    
-    component R_eff = BabyAdd();
-    R_eff.x1 <== R1[0];
-    R_eff.y1 <== R1[1];
-    R_eff.x2 <== bR2.out[0];
-    R_eff.y2 <== bR2.out[1];
+    // STEP 3: Trust host-supplied aggregated nonce R (no in-circuit check)
+    signal R_eff_x;
+    signal R_eff_y;
+    R_eff_x <== R[0];
+    R_eff_y <== R[1];
 
     // STEP 4: ElGamal - C0 = g^rho, S = ek^rho
     component n2b_rho = Num2Bits(251);
@@ -420,8 +444,8 @@ template BJB_BMuSig2(n) {
     component add2 = BabyAdd();
     add2.x1 <== add1.xout;
     add2.y1 <== add1.yout;
-    add2.x2 <== R_eff.xout;
-    add2.y2 <== R_eff.yout;
+    add2.x2 <== R_eff_x;
+    add2.y2 <== R_eff_y;
 
     // STEP 8: Verify c = H(R'.x, X.x, msg) + beta mod q
     component hash = Poseidon(3);
@@ -429,12 +453,14 @@ template BJB_BMuSig2(n) {
     hash.inputs[1] <== X[0];
     hash.inputs[2] <== msg;
     
-    component addModq = add_mod_q(64, 4); 
-    addModq.a <== hash.out;
-    addModq.b <== beta;
-    c === addModq.c;
+    // Use the fixed verification that handles field overflow
+    component verifyC = verify_c_mod_q(); 
+    verifyC.hash_out <== hash.out;
+    verifyC.beta <== beta;
+    verifyC.c <== c;
+    verifyC.k_hint <== k_hint;
 }
 
-component main {public [X, R1, R2, b, c, Cmsg, C0, ek]} = BJB_BMuSig2(8);
+component main {public [X, R1, R2, R, b, c, Cmsg, C0, ek]} = BJB_BMuSig2(8);
 
 

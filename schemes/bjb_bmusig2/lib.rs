@@ -59,7 +59,7 @@ pub use poseidon::{PoseidonHasher, PoseidonEx, poseidon_sponge_7};
 pub use protocol::{
     generator, scalar_mul, point_add, to_affine,
     aggregate_public_keys, aggregate_nonces, aggregate_signatures,
-    verify_signature,
+    verify_signature, compute_k_hint,
     BJBMuSig2Signer, BJBMuSig2User,
 };
 pub use signer::Signer;

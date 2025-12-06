@@ -9,12 +9,12 @@ use ark_ff::{PrimeField, BigInteger};
 use ark_ed_on_bn254::EdwardsProjective;
 
 use bjb_bmusig2::protocol::{
-    BJBFr, BN254Fr, bn254_to_bjb,
+    BJBFr, BN254Fr, bn254_to_bjb, circ_to_ark, compute_k_hint,
     BJBMuSig2Signer, BJBMuSig2User,
     aggregate_public_keys, aggregate_nonces,
     scalar_mul, point_add, to_affine,
 };
-use bjb_bmusig2::poseidon::PoseidonHasher;
+use bjb_bmusig2::poseidon::{PoseidonHasher, PoseidonEx};
 use bjb_bmusig2::nizk::{self, BJBPoint, BJBPublicInputs, BJBWitness};
 
 #[tokio::main]
@@ -82,22 +82,29 @@ async fn main() {
         .collect();
     let hasher = PoseidonHasher::new();
     let msg = hasher.hash(&witness_data);
-    println!("Message hash computed");
+    println!("Message hash computed: {}", msg);
 
     // User encrypts and computes challenge
     let (c0, cmsg) = user.encrypt_message(&mut rng, &msg);
     let b = BJBMuSig2User::compute_nonce_coeff(&x_agg, &r1_agg, &r2_agg, &msg);
     
-    // Compute effective R
+    println!("DEBUG: b = {}", b);
+    println!("DEBUG: x_agg = ({}, {})", x_agg.x, x_agg.y);
+    println!("DEBUG: r1_agg = ({}, {})", r1_agg.x, r1_agg.y);
+    println!("DEBUG: r2_agg = ({}, {})", r2_agg.x, r2_agg.y);
+    
+    // Compute effective R = R1 + b*R2
+    // IMPORTANT: r1_agg and r2_agg are in circomlib form, must convert to arkworks for arithmetic
     let b_bjb = bn254_to_bjb(&b);
-    let r1_proj = EdwardsProjective::from(r1_agg);
-    let r2_proj = EdwardsProjective::from(r2_agg);
+    let r1_proj = EdwardsProjective::from(circ_to_ark(&r1_agg));
+    let r2_proj = EdwardsProjective::from(circ_to_ark(&r2_agg));
     let b_r2 = scalar_mul(&b_bjb, &r2_proj);
     let r_eff = point_add(&r1_proj, &b_r2);
     let _r_eff_affine = to_affine(&r_eff);
     
-    let c = user.compute_blinded_challenge(&x_agg, &_r_eff_affine, &msg);
+    let (c, k_hint) = user.compute_blinded_challenge_with_hint(&x_agg, &_r_eff_affine, &msg);
     println!("Blinded challenge computed");
+    println!("DEBUG: k_hint = {}", k_hint);
 
     // ========================================================================
     // Phase 4: NIZK Proof Generation
@@ -109,6 +116,7 @@ async fn main() {
         x: BJBPoint::from_affine(&x_agg),
         r1: BJBPoint::from_affine(&r1_agg),
         r2: BJBPoint::from_affine(&r2_agg),
+        r: BJBPoint::from_affine(&_r_eff_affine),
         b,
         c,
         cmsg,
@@ -124,11 +132,12 @@ async fn main() {
     let witness = BJBWitness {
         rho: rho_bn254,
         witness: witness_data.clone(),
+        k_hint,
     };
 
     // Generate proof
     let prove_start = Instant::now();
-    let proof = nizk::prove(&base_path, &public_inputs, &witness)
+    let (proof, circuit_inputs) = nizk::prove(&base_path, &public_inputs, &witness)
         .expect("Proof generation failed");
     let prove_time = prove_start.elapsed();
     
@@ -144,7 +153,7 @@ async fn main() {
     println!("\n--- Phase 5: Verification ---");
     
     let verify_start = Instant::now();
-    let valid = nizk::verify(&public_inputs, &proof).expect("Verification error");
+    let valid = nizk::verify(&circuit_inputs, &proof).expect("Verification error");
     let verify_time = verify_start.elapsed();
     
     if valid {

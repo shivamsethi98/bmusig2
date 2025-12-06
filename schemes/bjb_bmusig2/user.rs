@@ -34,6 +34,8 @@ pub struct User {
     b: Option<BN254Fr>,
     /// Blinded challenge in BN254 field (hash output)
     c: Option<BN254Fr>,
+    /// k_hint for circuit's verify_c_mod_q
+    k_hint: Option<BN254Fr>,
 }
 
 impl User {
@@ -47,6 +49,7 @@ impl User {
             cmsg: None,
             b: None,
             c: None,
+            k_hint: None,
         }
     }
 
@@ -100,9 +103,10 @@ impl User {
         let r_eff = point_add(&r1_proj, &b_r2);
         let r_eff_affine = to_affine(&r_eff);
         
-        // Compute blinded challenge (returns BN254Fr)
-        let c = self.core.compute_blinded_challenge(x_agg, &r_eff_affine, &msg);
+        // Compute blinded challenge with k_hint (returns BN254Fr)
+        let (c, k_hint) = self.core.compute_blinded_challenge_with_hint(x_agg, &r_eff_affine, &msg);
         self.c = Some(c);
+        self.k_hint = Some(k_hint);
         
         (b, c)
     }
@@ -115,26 +119,30 @@ impl User {
     }
 
     /// Generate NIZK proof that the blinding was done correctly
+    /// Returns (proof, circuit_public_inputs, structured_public_inputs)
     pub fn generate_proof(
         &self,
         base_path: &Path,
         x_agg: &EdwardsAffine,
         r1_agg: &EdwardsAffine,
         r2_agg: &EdwardsAffine,
-    ) -> Result<(BJBProof, BJBPublicInputs), nizk::NizkError> {
+        r_agg: &EdwardsAffine,
+    ) -> Result<(BJBProof, Vec<ark_bn254::Fr>, BJBPublicInputs), nizk::NizkError> {
         let (public_inputs, witness) = self.core.prepare_proof_inputs(
             x_agg,
             r1_agg,
             r2_agg,
+            r_agg,
             &self.b.expect("Must process nonces first"),
             &self.c.expect("Must process nonces first"),
             &self.cmsg.expect("Must process nonces first"),
             &self.c0.expect("Must process nonces first"),
             self.witness_data.as_ref().expect("Must prepare message first"),
+            &self.k_hint.expect("Must process nonces first"),
         );
         
-        let proof = nizk::prove(base_path, &public_inputs, &witness)?;
-        Ok((proof, public_inputs))
+        let (proof, circuit_inputs) = nizk::prove(base_path, &public_inputs, &witness)?;
+        Ok((proof, circuit_inputs, public_inputs))
     }
 
     /// Process partial signatures and produce final unblinded signature
@@ -164,6 +172,7 @@ impl User {
         self.cmsg = None;
         self.b = None;
         self.c = None;
+        self.k_hint = None;
     }
 }
 

@@ -63,7 +63,6 @@ pub fn bjb_to_bn254(f: &BJBFr) -> BN254Fr {
 /// We must compute the same thing in Rust
 pub fn add_mod_bjb_order(a: &BN254Fr, b: &BN254Fr) -> BN254Fr {
     use num_bigint::BigUint;
-    use num_traits::Zero;
     
     // BJB scalar field order (251 bits)
     let q_bjb = BigUint::parse_bytes(
@@ -84,6 +83,35 @@ pub fn add_mod_bjb_order(a: &BN254Fr, b: &BN254Fr) -> BN254Fr {
     // Convert back to BN254Fr
     let result_bytes = result.to_bytes_le();
     BN254Fr::from_le_bytes_mod_order(&result_bytes)
+}
+
+/// Compute k_hint for the circuit's verify_c_mod_q
+/// k_hint = (hash_out + beta) / q_bjb  (integer division)
+/// 
+/// This is needed because the circuit verifies: hash_out + beta = k*q + c
+/// where the computation can overflow the BN254 field
+pub fn compute_k_hint(hash_out: &BN254Fr, beta: &BN254Fr) -> BN254Fr {
+    use num_bigint::BigUint;
+    
+    // BJB scalar field order (251 bits)
+    let q_bjb = BigUint::parse_bytes(
+        b"2736030358979909402780800718157159386076813972158567259200215660948447373041",
+        10
+    ).unwrap();
+    
+    // Convert to BigUint for integer arithmetic
+    let hash_bytes = hash_out.into_bigint().to_bytes_le();
+    let beta_bytes = beta.into_bigint().to_bytes_le();
+    let hash_big = BigUint::from_bytes_le(&hash_bytes);
+    let beta_big = BigUint::from_bytes_le(&beta_bytes);
+    
+    // k = (hash_out + beta) / q_bjb
+    let sum = hash_big + beta_big;
+    let k = &sum / &q_bjb;
+    
+    // Convert back to BN254Fr
+    let k_bytes = k.to_bytes_le();
+    BN254Fr::from_le_bytes_mod_order(&k_bytes)
 }
 
 // ============================================================================
@@ -378,32 +406,54 @@ impl BJBMuSig2User {
 
     /// Compute blinded challenge c = H(R', X, msg) + beta
     /// Where R' = R + alpha*G + beta*X
-    pub fn compute_blinded_challenge(
+    /// Returns (c, k_hint) where k_hint = (hash + beta) / q for circuit verification
+    pub fn compute_blinded_challenge_with_hint(
         &self,
-        x: &EdwardsAffine,
-        r: &EdwardsAffine,
+        x: &EdwardsAffine,       // circomlib form
+        r: &EdwardsAffine,       // circomlib form  
         msg: &BN254Fr,
-    ) -> BN254Fr {
+    ) -> (BN254Fr, BN254Fr) {
         let alpha = self.alpha.expect("Must encrypt message first");
         let beta = self.beta.expect("Must encrypt message first");
         
         // R' = R + alpha*G + beta*X
+        // Note: x, r are in circomlib form, must convert to arkworks for arithmetic
+        let x_ark = circ_to_ark(x);
+        let r_ark = circ_to_ark(r);
+        
         // Note: alpha, beta are BN254Fr, need to convert for scalar mul
         let alpha_g = scalar_mul_bn254(&alpha, &generator());
-        let beta_x = scalar_mul_bn254(&beta, &EdwardsProjective::from(*x));
-        let r_proj = EdwardsProjective::from(*r);
+        let beta_x = scalar_mul_bn254(&beta, &EdwardsProjective::from(x_ark));
+        let r_proj = EdwardsProjective::from(r_ark);
         
         let r_prime = point_add(&point_add(&r_proj, &alpha_g), &beta_x);
-        let r_prime_affine = to_affine(&r_prime);
+        let r_prime_affine = to_affine(&r_prime);  // back to circomlib for hashing
         
         // c' = Poseidon(R'.x, X.x, msg)
+        // Use circomlib-form coordinates for hash (x is already circomlib)
         let hasher = PoseidonHasher::new();
         let c_prime = hasher.hash3(&r_prime_affine.x, &x.x, msg);
+        
+        // Compute k_hint = (c' + beta) / q_bjb
+        let k_hint = compute_k_hint(&c_prime, &beta);
         
         // c = c' + beta mod q_bjb (NOT mod BN254!)
         // The circuit computes (c' + beta) mod q_bjb using BigInt arithmetic
         // We must match this exactly
-        add_mod_bjb_order(&c_prime, &beta)
+        let c = add_mod_bjb_order(&c_prime, &beta);
+        
+        (c, k_hint)
+    }
+
+    /// Compute blinded challenge c = H(R', X, msg) + beta
+    /// Where R' = R + alpha*G + beta*X
+    pub fn compute_blinded_challenge(
+        &self,
+        x: &EdwardsAffine,       // circomlib form
+        r: &EdwardsAffine,       // circomlib form  
+        msg: &BN254Fr,
+    ) -> BN254Fr {
+        self.compute_blinded_challenge_with_hint(x, r, msg).0
     }
 
     /// Prepare public inputs and witness for NIZK proof
@@ -412,11 +462,13 @@ impl BJBMuSig2User {
         x: &EdwardsAffine,
         r1: &EdwardsAffine,
         r2: &EdwardsAffine,
+        r: &EdwardsAffine,
         b: &BN254Fr,
         c: &BN254Fr,
         cmsg: &BN254Fr,
         c0: &EdwardsAffine,
         witness_data: &[BN254Fr],
+        k_hint: &BN254Fr,
     ) -> (BJBPublicInputs, BJBWitness) {
         assert_eq!(witness_data.len(), 8, "Witness must have 8 elements");
         
@@ -426,6 +478,7 @@ impl BJBMuSig2User {
             x: BJBPoint::from_affine(x),
             r1: BJBPoint::from_affine(r1),
             r2: BJBPoint::from_affine(r2),
+            r: BJBPoint::from_affine(r),
             b: *b,
             c: *c,
             cmsg: *cmsg,
@@ -440,6 +493,7 @@ impl BJBMuSig2User {
         let witness = BJBWitness {
             rho: rho_bn254,
             witness: witness_data.to_vec(),
+            k_hint: *k_hint,
         };
         
         (public_inputs, witness)
@@ -457,18 +511,22 @@ impl BJBMuSig2User {
 // Aggregation Functions
 // ============================================================================
 
-/// Aggregate public keys (simple sum for MuSig2)
+/// Aggregate public keys (sum of all signers' public keys)
+/// Input: circomlib-form points, Output: circomlib-form point
 pub fn aggregate_public_keys(pks: &[EdwardsAffine]) -> EdwardsAffine {
+    // Convert to arkworks form, aggregate, convert back
     let sum: EdwardsProjective = pks.iter()
-        .map(|pk| EdwardsProjective::from(*pk))
+        .map(|pk| EdwardsProjective::from(circ_to_ark(pk)))
         .fold(EdwardsProjective::zero(), |acc, pk| acc + pk);
     to_affine(&sum)
 }
 
 /// Aggregate nonces
+/// Input: circomlib-form points, Output: circomlib-form point
 pub fn aggregate_nonces(nonces: &[EdwardsAffine]) -> EdwardsAffine {
+    // Convert to arkworks form, aggregate, convert back
     let sum: EdwardsProjective = nonces.iter()
-        .map(|n| EdwardsProjective::from(*n))
+        .map(|n| EdwardsProjective::from(circ_to_ark(n)))
         .fold(EdwardsProjective::zero(), |acc, n| acc + n);
     to_affine(&sum)
 }
