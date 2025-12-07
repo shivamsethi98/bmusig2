@@ -1,0 +1,4795 @@
+Blind Multisignatures for Anonymous Tokens with Decentralized
+Issuance
+Ioanna Karantaidou*
+
+Omar Renawi*
+
+Foteini Baldimtsi
+
+George Mason University
+Fairfax, VA, USA
+New York University
+New York, NY, USA
+ikaranta@gmu.edu
+
+CISPA Helmholtz Center for
+Information Security and
+Saarland University
+Saarbrucken, Germany
+omar.renawi@cispa.de
+
+George Mason University
+Fairfax, VA, USA
+Mysten Labs
+New York, NY, USA
+foteini@gmu.edu
+
+Nikolaos Kamarinakis
+
+Jonathan Katz
+
+Julian Loss
+
+University of Maryland
+College Park, MD, USA
+Common Prefix
+Athens, Greece
+k4m4@umd.edu
+
+Google
+Washington DC, USA
+University of Maryland
+College Park, MD, USA
+jkatz2@gmail.com
+
+CISPA Helmholtz Center for
+Information Security
+Saarbrucken, Germany
+loss@cispa.de
+
+Abstract
+
+1
+
+We propose the first constructions of anonymous tokens with decentralized issuance. Namely, we consider a dynamic set of signers/issuers; a user can obtain a token from any subset of the signers,
+which is publicly verifiable and unlinkable to the issuance process. To realize this new primitive we formalize the notion of blind
+multi-signatures (BMS), which allow a user to interact with multiple signers to obtain a (compact) signature; even if all the signers
+collude they are unable to link a signature to an interaction with
+any of them. We then present two BMS constructions, one based
+on BLS signatures and a second based on discrete logarithms without pairings. We prove security of both our constructions in the
+Algebraic Group Model. We also provide a proof-of-concept implementation and show that it has low-cost verification, which is the
+most critical operation in blockchain applications.
+
+In the digital world, authorization plays a foundational role. From
+regulating access to online services to ensuring the integrity of
+voting systems, effective access-control mechanisms are crucial for
+maintaining security and trust. User authorization can be implemented via various methods depending on the application scenario.
+Common approaches include using credentials such as usernames
+and passwords or relying on third-party services, such as Auth0
+or OpenID, to access user accounts. However, these authentication
+methods raise concerns regarding user privacy. Each time a user
+logs in, the service learns everything about the user’s activities,
+enabling the creation of a full profile of their habits. While this level
+of information leakage may be necessary for certain applications,
+in many other cases it is desirable to avoid it. Consider, for instance,
+a subscription-based news portal. In a privacy-friendly world, the
+only thing that the service should learn is whether the user has a
+valid subscription to the service or whether the user has an account
+and nothing else.
+One prominent solution to the problem of anonymous user authorization is anonymous tokens. In a nutshell, an anonymous token
+system includes three types of parties: issuers, users, and verifiers.
+An issuer provides an anonymous token to a user whose identity
+is typically known by the issuer at the time of issuance. The user
+can subsequently present the token to a verifier who can authenticate its validity. Anonymous tokens must be both unforgeable and
+anonymous, where unforgeability means that a user cannot forge a
+token and anonymity guarantees unlinkability between token issuance and presentation/verification. Blind signatures are a related
+notion; one can view anonymous tokens as blind signatures with no
+message. There are a number of blind signatures and anonymous
+token schemes with different properties [1, 13, 14, 19, 35, 56], and
+
+Keywords
+Blind Signatures, Anonymous Tokens, Decentralized Issuance
+ACM Reference Format:
+Ioanna Karantaidou*, Omar Renawi*, Foteini Baldimtsi, Nikolaos Kamarinakis, Jonathan Katz, and Julian Loss. 2024. Blind Multisignatures for Anonymous Tokens with Decentralized Issuance . In Proceedings of the 2024 ACM
+SIGSAC Conference on Computer and Communications Security (CCS ’24),
+October 14–18, 2024, Salt Lake City, UT, USA. ACM, New York, NY, USA,
+25 pages. https://doi.org/10.1145/3658644.3690364
+
+*Equal Contribution.
+
+Permission to make digital or hard copies of all or part of this work for personal or
+classroom use is granted without fee provided that copies are not made or distributed
+for profit or commercial advantage and that copies bear this notice and the full citation
+on the first page. Copyrights for components of this work owned by others than the
+author(s) must be honored. Abstracting with credit is permitted. To copy otherwise, or
+republish, to post on servers or to redistribute to lists, requires prior specific permission
+and/or a fee. Request permissions from permissions@acm.org.
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+© 2024 Copyright held by the owner/author(s). Publication rights licensed to ACM.
+ACM ISBN 979-8-4007-0636-3/24/10
+https://doi.org/10.1145/3658644.3690364
+
+Introduction
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+growing interest in their adoption by companies including Cloudfare,1 Apple,2 , Google,3 and Facebook.4 A recent IETF draft 5 aims
+to standardize anonymous tokens.
+Anonymous tokens can support public or private verifiability.
+Privately verifiable tokens assume the issuer and the verifier are
+the same entity, whereas publicly verifable tokens do not. Public
+verifiability is essential for large heterogeneous systems with a large
+number of verifiers who do not wish to also serve as token issuers.
+For blockchain applications, public verifiability is also necessary so
+tokens can be verified on-chain, possibly via a smart contract.
+In all existing anonymous token systems, tokens are issued by
+a single issuer. This, however, introduces a single point of failure:
+if the token issuer is compromised it can issue an arbitrary number of tokens to unauthorized users. Furthermore, it is important
+for certain applications that tokens be issued by multiple issuers
+who jointly endorse a credential. Consider for example a tokenized
+anonymous-voting application where the governors of a Decentralized Autonomous Organization (DAO) wish to issue anonymous
+tokens to external members so they can vote on various issues. The
+voting policy may demand that a member is only eligible to vote if
+they receive endorsement from a miminum number of governors.
+To our knowledge, all prior work that would enable this use-case
+relies on heavy machinery such as zero-knowledge proofs, timelock
+encryption, or homomorphic encryption [3].
+Publicly verifiable tokens with decentralized issuance. Motivated
+by this discussion, we propose the concept of publicly verifiable
+anonymous tokens with decentralized issuance. That is, we consider
+a dynamic set of signers/issuers; a user can obtain a token signed by
+any subset of the signers, which is publicly verifiable and unlinkable
+to the issuance process. As a building block toward this primitive,
+we propose blind multi-signatures (BMS). Multisignatures have the
+benefit of allowing for a flexible set of issuers that may change
+frequently, and require no-coordination amongst the issuers for
+token generation. This can be preferable to primitives like threshold
+signatures which require a coordinated Distributed Key Generation
+(DKG) protocol to be executed amongst the set of signers/issuers,
+and typically assume a static set of signers.
+A BMS scheme can directly serve as a publicly verifiable anonymous token with decentralized issuance. Users can interact with
+each signer separately, collect individual signatures, and then aggregate them to obtain a final signature. As with multisignatures, a
+BMS reveals the set of signers who issued the token. For certain applications, we consider this to be a feature, as different signers may
+be responsible for certifying different attributes of a user. Knowing the identities of the signers can also enhance credibility of the
+tokens. Additionally, it offers some type of “signer accountability.”
+For instance, if a signer is frequently associated with the issuance
+of tokens that are later misused, that signer may be penalized. At
+the same time, this raises the valid concern that disclosing the set
+of signers results in a reduced anonymity set, as a token is only
+unlinkable within the set of tokens that are signed by the same
+1 https://blog.cloudflare.com/privacy-pass-standard
+2 https://developer.apple.com/news/?id=huqjyh7k
+3 https://github.com/google/anonymous-tokens,
+
+https://developers.google.com/privacy-sandbox/protections/private-state-tokens
+4 https://research.fb.com/privatestats
+5 https://datatracker.ietf.org/wg/privacypass/about/
+
+Ioanna Karantaidou et al.
+
+group of signers. We note, however, that for many applications this
+is not necessarily a problem. For starters, when the total number
+of signers is small and the number of users is large, the anonymity
+set for each user is likely to remain large. In other cases, the set
+of signers required for a valid token may be fixed (even as that set
+may change in different epochs); this would be the case in the DAO
+voting scenario discussed earlier, where a token is valid only when
+signed by the set of all current governors.
+
+1.1
+
+Our Contributions
+
+We now briefly summarize our technical contributions.
+Blind multisignatures (BMS). The foundational building block
+at the core of our constructions is blind multisignatures (BMS).
+Multisignatures enable the computation of a joint signature on a
+message 𝑚, by a set of 𝑛 signers, without requiring any coordination
+amongst the signers. As already explained, a BMS scheme can
+directly serve as a anonymous token scheme with decentralized
+issuance. In Section 3 we provide rigorous definitions for blind
+multisignatures (BMS) and their corresponding security properties:
+blindness and one-more unforgeability (OMUF). We then present
+two BMS constructions with different tradeoffs, described next.
+BMS based on BLS. In Section 4 we construct BM_BLS, a blind
+multisignature based on the Boneh–Lynn–Shacham (BLS) signature
+scheme [9]. We prove concurrent security of our construction in the
+Algebraic Group and Random Oracle Models (AGM + ROM) based
+on the 𝑞-dlog assumption. BLS is an efficient signature scheme that
+uses pairings and has recently seen adoption in the blockchain
+space (i.e., the Chia Network [16], Celo [12], Filecoin, and PoS
+Ethereum) due to its efficient support for signature aggregation.
+An IETF standardization effort for BLS has been ongoing since
+2019 [30]. Blind BLS [7] and BLS multisignatures [8] already exist in the literature. However, combining them to obtain a blind
+multisignature is not trivial. In particular, a significant challenge
+is to avoid so-called rogue-key attacks where an adversary breaks
+security by choosing a (malformed) public key based on the public
+keys of honest parties. Our construction is secure against roguekey attacks in the plain public-key model, i.e., there is no need for
+signers to prove knowledge of their signing keys. It also supports
+public-key aggregation.
+A pairing-free BMS. In Section 5 we present BM_SB, a pairingfree BMS scheme based on the recent threshold blind-signature
+scheme Snowblind [18]. We prove concurrent security based on the
+discrete-logarithm (dlog) assumption in the AGM. Towards taming
+the complexity of this proof, we follow a similar technique as in
+recent work [28, 32]. In particular, we first propose a new cryptographic primitive called a multi-identification (mID) scheme and
+adapt the security notion to fit our new primitive. Then, we construct a multi-identification scheme and prove its security. Finally,
+we show how this implies security of our BMS scheme.
+Compared to our BLS-based construction, our second scheme
+enjoys more efficient verification (since it avoids pairings) and
+has very short signatures regardless of the number of signers. As
+opposed to our BLS construction, however, this scheme requires
+each (corrupted) signer to submit a proof of possession of its public
+key, which in turn prevents public key aggregation.
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+Implementation and evaluation. In Section 6, we present a proofof-concept Python implementation of our two constructions, and a
+generic smart-contract library for verifying our anonymous tokens
+on the Ethereum blockchain. We evaluate the efficiency and cost of
+our implementations, demonstrating their practicality. Verifying a
+token on Ethereum costs about 232K gas for BM_BLS, irrespective
+of the number of signers, and about 280K gas for a BM_SB token
+issued by 11 signers. As of April 28th, 2024, when the median gas
+price was approximately 7.4 gwei [36] and the Ethereum closing
+price6 was 3, 262.77 USD, this translates to a monetary cost of
+∼$5.60 and ∼$6.76, respectively. Moreover, BM_BLS tokens can be
+aggregated, meaning that the verification cost can be amortized
+across multiple users. The amortized cost for verifying a batch of
+32 or more tokens is around 110K gas, or ∼$2.66.
+
+1.2
+
+Related Work
+
+As already noted, although there exist a variety of anonymous
+token constructions, none of them supports decentralized issuance.
+We discuss two types of related work: (1) blind signatures with
+multiple issuers and (2) decentralized anonymous credentials (a
+primitve more general than anonymous tokens).
+Blind multisignatures and threshold signatures. Blind signatures
+with multiple signers can be found in the form of multisignatures
+or threshold signatures, with the primary distinction between them
+being whether the signers generate their keys independently (multisignatures) or whether they need to jointly run a protocol to
+generate a single public key and individual key shares (threshold
+signatures). Some blind multisignature schemes have been suggested in the literature [7, 15, 42, 49, 59], but they all lack rigorous
+security analysis. Several constructions of blind threshold signatures exist [2, 18, 34, 37, 39, 57], but as we have noted these all
+require coordination between the issuers during key generation
+and do not immediately support dynamic signing sets.
+Decentralized anonymous credentials. Anonymous credential systems are typically multi-use, i.e., credentials that encode a set of
+attributes are issued once and presented multiple times. Compared
+to anonymous tokens, which can be viewed as a single-use credential without attributes, those schemes are therefore much more
+complex and expensive. The problem of decentralized issuance
+for anonymous credentials has been addressed using different approaches which we briefly discuss below. We note, however, that
+converting any of these anonymous credential schemes to an efficient anonymous token scheme is non trivial.
+A number of decentralized anonymous-credential schemes use
+threshold techniques [20, 51, 57, 58]; these all have the drawback
+of requiring the issuers to coordinate at the time of key generation
+as discussed above. Another recent line of work [29, 46] constructs
+decentralised multi-use anonymous credentials from aggregate
+signatures with randomizable tags. Finally, some work [26] has
+considered decentralized anonymous credentials based on peer-topeer anonymous attestation on a bulletin board/blockchain rather
+than issuing authorities, a setting quite different from the one we
+consider here.
+6 See https://coinmarketcap.com/currencies/ethereum/historical-data.
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+2
+
+Preliminaries
+
+We let 𝜆 denote the security parameter. PPT means probabilistic
+polynomial time. We let poly(𝜆) be an unspecified polynomial function of 𝜆 and negl(𝜆) a negligible function. We let [𝑡] = {1, . . . , 𝑡 }.
+$
+
+We use 𝑥 ←
+− D to refer to sampling a uniform element 𝑥 from D.
+We write 𝑦 ← A O (𝑥) to denote the randomized output of an algorithm A that takes 𝑥 as input and has access to an oracle O.
+Given a game Game parameterized by an adversary 𝐴, the success
+Game (𝜆) := Pr[Game = true].
+probability of 𝐴 in Game is Adv𝐴
+𝐴
+
+2.1
+
+Cryptographic Assumptions
+
+Assumption 1 ([24]). Let G be a cyclic group of order 𝑝. The
+𝑞-discrete-logarithm assumption holds if for every PPT algorithm 𝐴:
+
+
+𝑥 ← Z𝑝∗
+∗
+Pr
+:
+𝑥
+=
+𝑥
+≤ 𝑛𝑒𝑔𝑙 (𝜆).
+𝑞
+𝑥 ∗ ← 𝐴(𝑔, 𝑌1 = 𝑔𝑥 , . . . , 𝑌𝑞 = 𝑔𝑥 )
+Note that the standard discrete-logarithm assumption is just the
+1-dlog assumption.
+Definition 1 (Bilinear Pairings). Let G1, G2, G𝑇 be groups of order 𝑝. A pairing is an efficiently computable map 𝑒 : G1 × G2 → G𝑇
+such that for all 𝑃 ∈ G1 , 𝑄 ∈ G2 , and 𝑎, 𝑏 ∈ Z𝑝 it holds that
+𝑒 (𝑃 𝑎 , 𝑄 𝑏 ) = 𝑒 (𝑃 𝑎 , 𝑄)𝑏 = 𝑒 (𝑃, 𝑄 𝑏 )𝑎 = 𝑒 (𝑃, 𝑄)𝑎𝑏 . If G1 = G2 then
+we say the pairing is symmetric.
+
+2.2
+
+The Algebraic Group Model (AGM)
+
+The AGM [24] is a formal model for analyzing group-based cryptosystems. In the AGM, the adversary A is assumed to be algebraic.
+Roughly, this means that if 𝑔® = (𝑔1, . . . , 𝑔𝑡 ) are the group elements
+A has been given at any point in its execution, then if it outputs
+a group element 𝑦 it also outputs a representation 𝑧® such that
+Î
+𝑦 = 𝑖 ∈ [𝑡 ] 𝑔𝑖𝑧𝑖 . We stress that group elements A receives from
+any oracles it has access to are included in 𝑔,
+® and any time A submits a group element 𝑦 to one of its oracles it must also output a
+representation of 𝑦.
+
+2.3
+
+Blind Signatures
+
+A blind signature scheme [14] is an interactive protocol between
+a signer and a user that allows the user to obtain a signature that
+cannot later be linked to the user by the signer. A blind signature
+scheme BS consists of the following algorithms:
+• BS.KGen(1𝜆 ) → (𝑠𝑘, 𝑝𝑘). Run by a signer to generate keys.
+• BS.Sign⟨U (𝑚, 𝑝𝑘), S(𝑠𝑘)⟩ → 𝜎. This is an interactive protocol between a (stateful) signer S with input the secret key
+𝑠𝑘 and a (stateful) user U with input a message 𝑚 and the
+signer’s public key. U outputs a signature 𝜎.
+• BS.Ver (𝑝𝑘, 𝑚, 𝜎) → 0/1. Run by a verifier; outputs 1 iff 𝜎 is
+a valid signature for 𝑚 under key 𝑝𝑘.
+Correctness can be formalized in the obvious way. A secure blind
+signature scheme should satisfy blindness (i.e., a signature cannot
+be linked back to its corresponding signing session, even by the
+signer itself) and one-more unforgeability (i.e., an adversarial user U
+making ℓ blind signing queries cannot output ℓ + 1 valid signatures).
+We recall the formal definitions in Appendix A.1.
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+2.4
+
+Multi-Signatures
+
+A multi-signature scheme allows a set of signers to each generate a
+signature on a message 𝑚; those signatures can then be aggregated
+to form a compact signature of all the signers on 𝑚. Some multisignatures also support public-key aggregation which allows for a
+compact representation of all the signers’ public keys. Our definition
+roughly follows that of Drijvers et al. [21]. For public parameters pp,
+a multi-signature scheme MS consists of the following algorithms:
+• MS.KGen(pp) → (𝑠𝑘, 𝑝𝑘). Run by a signer to obtain a key
+pair.
+® → apk. Given a set of public keys 𝐾® = {𝑝𝑘 1 ,
+• MS.KAgg(𝐾)
+. . ., 𝑝𝑘 𝑛 }, outputs an aggregate public key apk.
+• MS.Sign (𝑠𝑘 𝑖 , 𝑚) → 𝜎𝑖 . A signer with input7 a secret key
+𝑠𝑘 𝑖 and a message 𝑚 outputs a signature 𝜎𝑖 .
+• MS.Comb(𝑚, {𝜎𝑖 }) → 𝜎. Individual signatures 𝜎𝑖 can be
+combined into a signature 𝜎.
+• MS.Ver (apk, 𝑚, 𝜎) → 0/1. Outputs 1 if 𝜎 is a valid signature
+for message 𝑚 under aggregate key apk.
+We recall security definitions for multi-signatures in Appendix A.2.
+We remark that one challenge in multi-signature schemes is avoiding rogue-key attacks [27, 38, 40, 43, 45, 48], which can occur when
+an attacker uses a public key that is not generated honestly, but
+instead depends in some way on an honest signer’s public key. One
+way to avoid such attacks is to rely on the so-called knowledge-ofsecret-key (KOSK) model which can be implemented by having each
+signer include a zero-knowledge proof of knowledge (aka a proof of
+possession) of their secret key along with their public key [7, 43, 53].
+Schemes that do not require this extra assumption are said to be in
+the plain public-key model [6, 8, 47].
+
+3
+
+Blind Multi-signatures
+
+A blind multi-signature combines the features of both blind and
+multi-signature schemes. It resembles a multi-signature in that it is
+a signature on a message 𝑚 signed by multiple signers that verifies
+under the set of public keys of the signers 𝐾® or under an aggregate
+key apk if scheme supports key aggregation. It also resembles a
+blind signature, as the signing happens in an interactive fashion
+between a user U who knows 𝑚 and a set of signers who should
+be unable to link the final signature to the issuance process. Below
+we provide a rigorous definition.
+For public parameters pp, a blind multi-signature scheme BMS
+consists of the following algorithms:
+• BMS.KGen(pp) → (𝑠𝑘, 𝑝𝑘). Run by a signer to obtain a key
+pair.
+® → apk. Outputs an aggregate public key apk
+• BMS.KAgg(𝐾)
+for a set of public keys 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 }.
+® {S𝑖 (𝑠𝑘𝑖 )}𝑖 ∈ [𝑛] ⟩ → 𝜎. This is an inter• BMS.Sign⟨U (𝑚, 𝐾),
+active protocol run between a user U and signers S1, . . . , S𝑛 ,
+where the signers do not directly communicate with each
+other. Each signer has only its own secret key as input; U
+has a message 𝑚 and the signers’ public keys 𝐾® as input, and
+outputs a signature 𝜎. We assume all keys in 𝐾® are distinct.
+7 In some schemes, the signer additionally needs to know 𝐾
+®.
+
+Ioanna Karantaidou et al.
+
+• BMS.Ver (apk, 𝑚, 𝜎) → 0/1. Outputs 1 if 𝜎 is a valid signature on 𝑚 under aggregate key apk.
+Correctness requires that if signers honestly generate keys (𝑠𝑘 𝑖 , 𝑝𝑘 𝑖 )
+® S𝑖 (𝑠𝑘 𝑖 )⟩, where 𝐾® = {𝑝𝑘 𝑖 },
+and then run 𝜎 ← BMS.Sign ⟨U (𝑚, 𝐾),
+®
+then BMS.Ver(apk, 𝑚, 𝜎) = 1, where apk = BMS.KAgg(𝐾).
+Security. A blind multi-signature should satisfy one-more unforgeability and blindness.
+Let apk be the aggregated public key for a set of signers, one of
+whom is honest. One-more unforgeability requires that an adversarial user U (possibly colluding with all corrupted signers) should
+be unable to forge a signature that verifies under apk, unless this
+signature came from its interaction with the honest signer. Below
+we give the formal definition in the plain public-key model. (In the
+KOSK model, the adversary must also output the secret key corresponding to any adversarial public key.) The signing oracle Sign𝑠𝑘 ∗
+simulates the honest signer’s execution of the signing protocol.
+Definition 2 (One-more unforgeability (OMUF)). Given a blind
+multi-signature scheme BMS = (KGen, KAgg, Sign, Ver), we define
+BMS as follows:
+the game OMUF𝐴
+• Setup: The challenger generates a key pair (𝑠𝑘 ∗, 𝑝𝑘 ∗ ) using
+BMS.KGen, and gives 𝑝𝑘 ∗ to 𝐴.
+• Queries: 𝐴 may repeatedly query a signing oracle Sign𝑠𝑘 ∗ .
+∗ ,
+• Output: 𝐴 outputs a list of tuples (𝜎1∗ , 𝑚 ∗1 , 𝐾®1 ), . . . , (𝜎ℓ+1
+∗
+®
+®
+𝑚 ℓ+1 , 𝐾ℓ+1 ); let apk𝑖 = BMS.KAgg(𝐾𝑖 ) for all 𝑖. 𝐴 wins if:
+(1) 𝑝𝑘 ∗ is in each set 𝐾®𝑖 , (2) BMS.Ver (apk𝑖 , 𝑚𝑖 , 𝜎𝑖 ) = 1 for all 𝑖,
+and (3) the number of completed interactions with Sign𝑠𝑘 ∗
+is at most ℓ. If 𝐴 wins, the game outputs true.
+BMS is one-more unforgeable (OMUF) if for any PPT 𝐴,
+𝐹
+BMS
+Adv𝑂𝑀𝑈
+= true] = negl(𝜆).
+𝐴,BMS (𝜆) := Pr[OMUF𝐴
+
+Sequential vs. concurrent security. The above models concurrent security, i.e., the adversary may concurrently run multiple executions
+with Sign𝑠𝑘 ∗ . To model sequential security, Sign𝑠𝑘 ∗ should not open
+a new signing session before the previous one is closed.
+The next security property of blind multi-signatures is blindness,
+i.e., even the signers themselves should be unable to link a signature
+to its corresponding signing session. In the definition we assume
+that all signers are colluding and we allow for maliciously generated
+keys. In the blindness game the adversary 𝐴 starts by choosing all
+the signers’ public keys as well as two messages to be signed. The
+honest user runs two executions of the signing protocol with 𝐴 and
+the given keys, one for each message, in a random order. 𝐴 is then
+given the two resulting signatures and asked to guess the order in
+which the two messages were signed. Formally, given blind multiBMS
+signature scheme BMS= (KGen, KAgg, Sign, Ver) let mBlind𝐴
+be the following game:
+Definition 3 (Blindness). The adversary 𝐴 outputs public keys
+𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 } and messages 𝑚 0, 𝑚 1 . The challenger picks
+®
+𝑏 ← {0, 1}, and runs two signing sessions as the user U (𝑚𝑏 , 𝐾),
+® while 𝐴 participates in the signing sessions as the 𝑛
+U (𝑚 1−𝑏 , 𝐾),
+signers. If one or both sessions fail to output a (valid) signature, the
+game outputs (⊥, ⊥). Otherwise, if 𝐴 closes both sessions successfully, the game outputs the resulting signatures (𝜎0, 𝜎1 ). Eventually,
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+𝐴 outputs a bit 𝑏 ′ and wins the game if 𝑏 ′ = 𝑏, and in this case, the
+game outputs true.
+BMS is blind if for any PPT adversary 𝐴,
+1
+BMS
+Adv𝑚𝐵𝑙𝑖𝑛𝑑
+= true] = + negl(𝜆).
+𝐴,BMS (𝜆) := Pr[mBlind𝐴
+2
+
+4
+
+® {S𝑖 (𝑠𝑘𝑖 )}𝑖 ∈ [𝑛] ⟩: U runs the inter• BM_BLS.Sign⟨U (𝑚, 𝐾),
+active signing protocol with each signer as in Fig. 1, using independent randomness each time, to obtain partial
+signatures {𝜎𝑖 }. The final signature is computed as 𝜎 =
+Î
+𝑎𝑖
+𝑖 ∈ [𝑛] 𝜎𝑖 , where 𝑎𝑖 = Hagg ({𝑋 1 , . . . , 𝑋𝑛 }, 𝑋𝑖 ).
+• BM_BLS.Ver (apk, 𝑚, 𝜎): Checks if 𝑒 (𝜎, 𝑔) = 𝑒 (H(𝑚), apk).
+To see that correctness holds, note first that
+
+BLS Blind Multisignatures
+
+In this section we construct a blind multisignature scheme based on
+blind BLS signatures. As such, we begin by reviewing the latter. We
+also provide a proof of security for the blind BLS signature scheme
+in the AGM+ROM, since this will serve as a useful warmup for our
+eventual proof of security for the blind multisignature scheme.
+
+𝜎𝑖 𝑋𝑖−𝑟𝑖 = (H(𝑚)𝑔𝑟𝑖 )𝑥𝑖 𝑋𝑖 −𝑟𝑖
+= H(𝑚)𝑥𝑖 𝑔𝑟𝑖 𝑥𝑖 𝑔 −𝑟𝑖 𝑥𝑖 = H(𝑚)𝑥𝑖
+for all 𝑖. Thus,
+𝑒 (𝜎, 𝑔) = 𝑒 (
+
+4.1
+
+Ö
+
+𝜎𝑖𝑎𝑖 , 𝑔)
+
+𝑖 ∈ [𝑛]
+
+Blind BLS Signatures
+
+Í
+
+= 𝑒 (H(𝑚) 𝑖 ∈ [𝑛] 𝑥𝑖 𝑎𝑖 , 𝑔)
+
+We start by describing the blind BLS signature scheme [7]. For
+simplicity, in these sections we present constructions and proofs
+using symmetric pairings. Let par = (G, G𝑇 , 𝑝, 𝑔, 𝑒) denote the
+system parameters and let H : {0, 1}∗ → G be a hash function. The
+blind BLS scheme consists of the following algorithms:
+
+Í
+
+= 𝑒 (H(𝑚), 𝑔 𝑖 ∈ [𝑛] 𝑥𝑖 𝑎𝑖 )
+Ö
+= 𝑒 (H(𝑚),
+𝑔𝑥𝑖 𝑎𝑖 )
+𝑖 ∈ [𝑛]
+
+• KGen(1𝜆 ) outputs (𝑠𝑘, 𝑝𝑘) = (𝑥, 𝑋 ), where 𝑥 ←
+−Z𝑝 and 𝑋 =
+𝑔𝑥 ∈ G.
+
+= 𝑒 (H(𝑚),
+
+• Sign⟨U (𝑚, 𝑋 ), S(𝑠𝑘)⟩ outputs a signature 𝜎 as per Fig. 1.
+• Ver (𝑝𝑘 = 𝑋, 𝑚, 𝜎): Checks whether 𝑒 (𝜎, 𝑔) = 𝑒 (H(𝑚), 𝑋 ).
+Correctness is immediate and blindness holds unconditionally [7].
+
+= 𝑒 (H(𝑚),
+
+$
+
+S(𝑠𝑘 = 𝑥)
+
+U (𝑚, 𝑋 )
+¯
+𝑚=H(𝑚)
+·𝑔𝑟
+
+𝑠¯ = 𝑚¯ 𝑥
+
+$
+
+←−−−−−−−−−−−−−−−
+
+𝑟←
+− Z𝑝
+
+𝑠¯
+
+𝜎 = 𝑠¯𝑋 −𝑟
+
+−−−−−−−−−−−−−−−→
+
+Figure 1: Signing for Blind BLS
+Boldyreva [7] showed that blind BLS is one-more unforgeable
+under the “chosen-target" CDH assumption (or the one-more static
+CDH assumption) in the ROM. In Appendix B, we prove one-more
+unforgeability under the 𝑞-dlog assumption in the AGM+ROM.
+While the two sets of assumptions/models are incomparable, we
+note that our proof gives a tighter reduction. As noted earlier, our
+main motivation for giving this proof is that it serves as a warmup
+for the proof of unforgeability for our blind multisignature scheme
+based on blind BLS.
+
+4.2
+
+BLS-Based Blind Multisignatures
+
+We now present our blind multisignature scheme based on blind
+BLS, which we denote by BM_BLS. Our main observation is that
+we can construct a blind multisignature scheme directly from blind
+BLS; that is, the user can interact with each signer exactly as in the
+blind BLS scheme, and then combine the signatures it obtains into
+a single multisignature using an additional hash function.
+Let (G, G𝑇 , 𝑝, 𝑔, 𝑒) and H : {0, 1}∗ → G be as in the previous
+section, and let Hagg : {0, 1}∗ → Z𝑝∗ be another hash function.
+• BM_BLS.KGen(1𝜆 ): As in the blind BLS scheme.
+® Given keys 𝐾® = {𝑋 1, . . . , 𝑋𝑛 }, set 𝑎𝑖 =
+• BM_BLS.KAgg(𝐾):
+® 𝑋𝑖 ) and output apk = Î𝑛 𝑋 𝑎𝑖 .
+Hagg (𝐾,
+𝑖=1 𝑖
+
+Ö
+
+(𝑔𝑥𝑖 )𝑎𝑖 )
+
+𝑖 ∈ [𝑛]
+
+Ö
+
+𝑋𝑖𝑎𝑖 ) = 𝑒 (H(𝑚), apk),
+
+𝑖 ∈ [𝑛]
+
+and BM_BLS.Ver outputs 1.
+Discussion. Due of the simple nature of the protocol, U can contact each signer in parallel to obtain the necessary partial signatures.
+Moreover, even if some signers are unreachable, U can compute a
+multisignature based on the set of signers who respond.
+Multisignature aggregation. Multisignatures on multiple, distinct
+messages with respect to the same aggregate public key can be
+aggregated. For example, given signatures 𝜎1 on message 𝑚 1 and
+𝜎2 on message 𝑚 2 , signed by the same set of signers, the aggregate signature 𝜎 = 𝜎1 𝜎2 can verified by checking if 𝑒 (𝜎, 𝑔) =
+𝑒 (H(𝑚 1 )H(𝑚 2 ), apk). This also enables more-efficient verification.
+Security. Blindness follows by a natural extension of the proof
+for blind BLS (cf. Appendix C.1). It is more challenging to prove
+one-more unforgeability. We prove the following in Appendix C.2.
+Theorem 4. Assume the discrete logarithm problem is hard, and
+model H, Hagg as random oracles. Then BM_BLS is one-more unforgeable for all PPT algebraic adversaries.
+
+5
+
+A Pairing-Free Construction
+
+In this section we show an alternate construction of blind multisignatures that has the advantage of avoiding pairings. Motivated by
+prior work [28], we introduce the concept of multi-identification
+schemes with security against a certain form of man-in-the-middle
+(MiTM) attacks, and then design such a scheme. Finally, we show
+how to use such schemes to construct blind multisignatures.
+
+5.1
+
+Multi-Identification Schemes
+
+Hauck et al. [28] prove OMUF security of blind signature schemes
+built from identification schemes by proving one-more man-in-themiddle (OMMIM) security of the underlying identification scheme.
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Ioanna Karantaidou et al.
+
+
+
+U(𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 }, 𝑚)
+
+S𝑖 (𝑝𝑘 𝑖 = 𝑔𝑠𝑘 𝑖 , 𝑠𝑘 𝑖 )
+𝑎𝑖 , 𝑏𝑖 , 𝑦𝑖 ← Z𝑞
+𝐴𝑖 ≔ 𝑔𝑎𝑖 , 𝐵𝑖 ≔ 𝑔𝑏𝑖 · ℎ 𝑦𝑖
+𝑐𝑜𝑚𝑖 ≔ Hcom (𝑝𝑘 𝑖 , 𝑏𝑖 , 𝑦𝑖 )
+𝐴𝑖 ,𝐵𝑖 ,𝑐𝑜𝑚𝑖
+
+−−−−−−−−−−−−−−→
+
+For 𝑖 ∈ [𝑛] : 𝛽𝑖 ← Z𝑞
+𝛼, 𝑟 ← Z𝑞
+Î
+Î
+𝐴 ≔ 𝑗 𝐴𝑗 , 𝐵 ≔ 𝑗 𝐵𝑗
+3
+Î
+3
+𝛼 ·𝛽
+𝑅 ≔ 𝑔𝑟 · 𝑗 𝑝𝑘 𝑗 𝑗 · 𝐴𝛼 · 𝐵𝛼
+® 𝑝𝑘 𝑖 , 𝑅, 𝑚)
+For 𝑖 ∈ [𝑛] : 𝑐 𝑖 ≔ Hsig (𝐾,
+For 𝑖 ∈ [𝑛] : 𝑐𝑖 ≔ 𝑐 𝑖 · 𝛼 −3 + 𝛽𝑖
+
+𝑐𝑖 ,{𝐵 𝑗 ,𝑐𝑜𝑚 𝑗 } 𝑗 ∈ [𝑛]
+
+←−−−−−−−−−−−−−−−−−−−−
+𝑏𝑖 ,𝑦𝑖
+
+−−−−−−−−−→
+{𝑏𝑖 ,𝑦𝑖 }𝑖 ∈ [𝑛]
+
+←−−−−−−−−−−−−−−−
+If ∃𝑖 ∈ [𝑛] 𝑐𝑜𝑚𝑖 ≠ Hcom (𝑖, 𝑦𝑖 , 𝑏𝑖 ):
+Abort
+If ∃𝑖 ∈ [𝑛] 𝐵𝑖 ≠ 𝑔𝑏𝑖 · ℎ 𝑦𝑖 :
+Abort
+Í
+𝑦 ≔ 𝑗 ∈ [𝑛] 𝑦 𝑗
+𝑧𝑖 ≔ 𝑎𝑖 + (𝑐𝑖 + 𝑦 3 ) · 𝑠𝑘 𝑖
+𝑧𝑖
+
+−−−−−−→
+
+𝑏≔
+
+Í
+
+𝑗 𝑏𝑗,𝑦 ≔
+
+Í
+
+Í
+
+𝑗 𝑦𝑗, 𝑧 ≔ 𝑗 𝑧𝑗
+Î
+𝑐 +𝑦 3
+If 𝑔𝑧 ≠ 𝐴 · 𝑗 ∈ [𝑛] 𝑝𝑘 𝑗 𝑗
+∨ 𝐵 ≠ 𝑔𝑏 · ℎ 𝑦 :
+
+Abort
+𝑧 ≔ 𝑟 + 𝛼3 · 𝑧 + 𝛼 · 𝑏
+𝑦 ≔ 𝛼 ·𝑦
+Output 𝜎 := (𝑅, 𝑦, 𝑧)
+
+
+
+
+
+Figure 2: Blind multisignature scheme BM_SB.
+We cannot immediately follow their methodology because it is not
+clear how to build blind multisignatures from standard identification schemes. To address this, we put forth the notion of a multiidentification scheme (mID). In an mID scheme, a set of provers,
+each of which has its own keys (𝑝𝑘,𝑠𝑘), interact with a verifier to
+prove knowledge of their secret keys. Intuitively, mID schemes
+allow provers to prove themselves to a verifier as a group. Although
+not very useful on their own, mID schemes can be used as a technical tool to build blind multi-signature schemes.
+
+We generalize the security notion introduced by Hauck et al. [28]
+for mID schemes. Analogous to the standard OMMIM definition,
+we assume there is an active man-in-the-middle adversary A between the provers and the verifier. We also allow A to control all
+but one of the provers.
+
+Definition 5 (Multi-identification schemes). For public parameters
+pp, an mID scheme is a tuple mID ≔ (mID.KGen, mID.Idfy) where
+
+• Setup. Generate pp and run (𝑠𝑘 ∗, 𝑝𝑘 ∗ ) ← mID.KGen(pp).
+Give 𝑝𝑘 ∗ to 𝐴.
+• Online phase. 𝐴 interacts (concurrently) with an honest
+prover using 𝑠𝑘 ∗ , and an honest verifier. For the latter, it
+must use a set of public keys containing 𝑝𝑘 ∗ .
+• Output. A succeeds if it successfully completes at least ℓ + 1
+verifier sessions (i.e., by making the verifier output 1) but
+closes at most ℓ sessions with the honest prover.
+
+• mID.KGen(pp): Outputs a pair of keys (𝑠𝑘, 𝑝𝑘).
+• mID.Idfy⟨P𝑖 , V⟩: This is an interactive protocol between the
+verifier V and multiple provers {P𝑖 }, in which the provers
+do not directly communicate with each other. Each prover
+has its own secret key as input, while the verifier has the
+public keys of all the provers. The protocol terminates when
+Voutputs 1 (accept) or 0 (reject).
+Definition 6 (Correctness). Let mID ≔ (mID.KGen, mID.Idfy) be
+an mID scheme with 𝑛 provers P𝑖 and a verifier V. We say that
+mID is correct iff for all pp it holds that
+
+
+∀𝑖 ∈ [𝑛] : (𝑠𝑘 𝑖 ) ← mID.KGen(pp)
+Pr
+: 𝑏 = 1 = 1.
+𝑏 ← mID.Idfy⟨P𝑖 (𝑠𝑘 𝑖 , 𝑝𝑘 𝑖 ), V ({𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 })⟩
+
+Definition 7 (One-more MiTM (OMMIM) security). Let A be an
+adversary and let mID ≔ (mID.KGen, mID.Idfy) be an mID scheme.
+Define the game ℓ-OMMIM as follows:
+
+We say that mID is ℓ-OMMIM-secure if any PPT 𝐴 succeeds with
+negligible probability in the above game.
+
+5.2
+
+Constructing a Multi-Identification Scheme
+
+We provide a construction of a multi-ID scheme, inspired by prior
+work [18]. The protocol is depicted in Figure 5. Let pp ≔ (G, 𝑔, 𝑞, ℎ),
+where G is a group of prime order 𝑞 = 2 mod 3 with generator 𝑔,
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Í
+– Sign3 : Compute 𝑦 ≔ 𝑗 𝑦 𝑗 and 𝑧𝑖 ≔ 𝑎𝑖 + (𝑐𝑖 + 𝑦 3 ) · 𝑠𝑘 𝑖 ,
+and send 𝑧𝑖 .
+– Usr3 : Upon receiving 𝑧 𝑗 from all signers, compute 𝑏 ≔
+Í
+Í
+Í
+𝑧
+𝑗 𝑧 𝑗 . Abort if 𝑔 ≠ 𝐴 ·
+𝑗 𝑏𝑗,𝑦 ≔
+𝑗 𝑦 𝑗 , and 𝑧 ≔
+3
+Î
+𝑐 𝑗 +𝑦
+or 𝐵 ≠ 𝑔𝑏 · ℎ 𝑦 . Compute 𝑧 ≔ 𝑟 + 𝛼 3 · 𝑧 + 𝛼𝑏
+𝑗 𝑝𝑘 𝑗
+
+and ℎ ∈ G is a uniform group element. Define the scheme mID =
+(mID.KGen, mID.Idfy) as follows:
+• mID.KGen(pp): sample 𝑠𝑘 ← Z𝑞 , set 𝑝𝑘 ≔ 𝑔𝑠𝑘 𝑖 , and output
+(𝑠𝑘, 𝑝𝑘).
+• mID.Idfy works as follows (see Fig. 5):
+– mID.Prove1 : Sample 𝑎𝑖 , 𝑏𝑖 , 𝑦𝑖 ← Z𝑞 and set 𝐴𝑖 ≔ 𝑔𝑎𝑖 and
+𝐵𝑖 ≔ 𝑔𝑏𝑖 · ℎ 𝑦𝑖 . Then send (𝐴𝑖 , 𝐵𝑖 ).
+– mID.Ver1 : After receiving all {(𝐴𝑖 , 𝐵𝑖 )}, choose 𝑐𝑖 ← Z𝑞
+for all 𝑖 and send 𝑐𝑖 and {𝐵 𝑗 } to the 𝑖th prover.
+– mID.Prove2 : Send (𝑏𝑖 , 𝑦𝑖 ).
+– mID.Ver2 : After receiving {(𝑏𝑖 , 𝑦𝑖 )} from all provers, abort
+if 𝐵𝑖 ≠ 𝑔𝑏𝑖 · ℎ 𝑦𝑖 for some 𝑖. Otherwise, send {𝑏𝑖 , 𝑦𝑖 } to all
+provers.
+– mID.Prove3 : Abort if 𝐵 𝑗 ≠ 𝑔𝑏 𝑗 · ℎ 𝑦 𝑗 for some 𝑗. Otherwise,
+Í
+compute 𝑦 ≔ 𝑗 𝑦 𝑗 and send 𝑧𝑖 ≔ 𝑎𝑖 + 𝑏𝑖 + (𝑐𝑖 + 𝑦 3 ) · 𝑠𝑘 𝑖 .
+– mID.Ver3 : After receiving {𝑧𝑖 } from all provers, compute
+Î
+Î
+Í
+𝐴 ≔ 𝑖 𝐴𝑖 , 𝐵 ≔ 𝑖 𝐵𝑖 , 𝑅 ≔ 𝐴 · 𝐵, 𝑦 ≔ 𝑖 𝑦𝑖 , and
+3
+Í
+Î
+𝑐 +𝑦
+𝑧 ≔ 𝑖 𝑧𝑖 . Return 1 iff 𝑔𝑧 · ℎ 𝑦 = 𝑅 · 𝑖 𝑝𝑘 𝑖 𝑖 .
+
+and 𝑦 ≔ 𝛼𝑦, and output the signature 𝜎 = (𝑅, 𝑦, 𝑧).
+® 𝑚, 𝜎): Parse 𝑅, 𝑦, 𝑧 ← 𝜎, compute 𝑐 𝑖 ≔ Hsig (𝐾,
+® 𝑝𝑘𝑖 ,
+• Vrfy(𝐾,
+Î
+𝑐 𝑖 +𝑦 3
+𝑅, 𝑚) for all 𝑖, and output 1 if 𝑦 ≠ 0 and 𝑅· 𝑖 𝑝𝑘 𝑖
+= 𝑔𝑧 ·ℎ 𝑦 ,
+and 0 otherwise.
+(BM_SB.KAgg is not defined because the scheme does not support
+key aggregation, and Vrfy takes the set of keys 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 }
+as input instead of an aggregate key apk.)
+To see that correctness holds, note that
+𝑔𝑧 · ℎ 𝑦 = 𝑔𝑟 · 𝑔𝛼 ·𝑏 · ℎ 𝑦 · 𝑔𝛼 𝑧
+3
+
+= 𝑔𝑟 · (𝑔𝑏 · ℎ 𝑦 )𝛼 · (𝑔
+
+𝑗 ∈ [𝑛]
+Í
+
+=𝑔
+
+Í
+
+𝑗 ∈ [𝑛] 𝑎 𝑗
+
+=𝑔
+
+Í
+
+3
+𝑗 ∈ [𝑛] 𝑎 𝑗 +𝑠𝑘 𝑗 · (𝑐 𝑗 +𝑦 )
+
+=𝑔
+
+Í
+
+𝑗 ∈ [𝑛] 𝑧 𝑗
+
+·ℎ
+
+𝑗 ∈ [𝑛] 𝑦 𝑗
+
+·𝑔
+
+Í
+
+·ℎ
+
+)𝛼
+
+3
+
+Í
+
+3
+
+3
+
+3 Í
+
+Í
+
+3
+
+= 𝑔𝑟 · 𝐵𝛼 · 𝑔𝛼 · 𝑖 𝑎𝑖 · (𝑔 𝑖 (𝑐𝑖 +𝑦 ) ·𝑠𝑘 𝑖 )𝛼
+! 3
+Ö (𝑐 +𝑦 3 ) 𝛼
+𝑖
+𝑟
+𝛼
+𝛼3
+=𝑔 ·𝐵 ·𝐴 ·
+𝑝𝑘 𝑖
+
+3
+𝑗 ∈ [𝑛] 𝑠𝑘 𝑗 · (𝑐 𝑗 +𝑦 )
+
+Í
+
+𝑗 𝑧𝑖
+
+= 𝑔𝑟 · 𝐵𝛼 · (𝑔 𝑖 𝑎𝑖 +(𝑐𝑖 +𝑦 ) ·𝑠𝑘 𝑖 )𝛼
+
+To see that correctness holds, note that
+Ö
+Ö
+Í
+𝑐 +𝑦 3
+𝑐 +𝑦 3
+𝑅·
+𝑝𝑘 𝑗 𝑗
+= ℎ 𝑗 ∈ [𝑛] 𝑦 𝑗 ·
+𝐴 𝑗 · 𝑝𝑘 𝑗 𝑗
+𝑗 ∈ [𝑛]
+
+Í
+
+3
+
+𝑖
+
+·
+·
+
+Ö
+
+𝛼
+
+𝛼3
+
+𝑟
+
+𝛼
+
+𝛼3
+
+=𝑅·
+
+Ö
+
+(𝑐 +𝑦 3 )
+𝑝𝑘 𝑖 𝑖
+.
+
+=𝑔 ·𝐵 ·𝐴
+
+𝑗 ∈ [𝑛] 𝑦 𝑗
+
+Ö
+
+𝑟
+
+(𝑐 ·𝛼 −3 +𝛽𝑖 +(𝑦·𝛼 −1 ) 3 ) ·𝛼 3
+
+𝑝𝑘 𝑖 𝑖
+
+𝑖
+
+· ℎ 𝑦 = 𝑔𝑧 · ℎ 𝑦 .
+
+=𝑔 ·𝐵 ·𝐴
+We prove the following in Appendix D:
+
+𝛼 3 ·𝛽𝑖
+
+𝑝𝑘 𝑖
+
+𝑖
+
+Theorem 8. Assume the discrete-logarithm problem is hard. Then
+mID is ℓ-OMMIM-secure for all PPT algebraic adversaries.
+
+·
+
+Ö
+
+(𝑐 +𝑦 3 )
+
+𝑝𝑘 𝑖 𝑖
+
+𝑖
+
+𝑖
+
+We prove the following in Appendix E.
+
+5.3
+
+A Pairing-Free BMS
+
+In this section, we introduce a pairing-free blind multi-signature
+scheme BM_SB. Our scheme is inspired by the blind thresholdsignature scheme Snowblind [18]. For the reader’s convenience,
+we illustrate the scheme as an interactive protocol in Figure 2. For
+pp = (G, 𝑞, 𝑔, ℎ) as in the previous section, and for hash functions
+Hcom : {0, 1}∗ → Z𝑝 and Hsig : {0, 1}∗ → Z𝑝 treated as random
+oracles, we define BM_SB as follows:
+• BM_SB.KGen(1𝜆 ): As before.
+• BM_SB.Sign is an interactive protocol run by a user Usr and
+multiple signers. It works as follows (see Figure 2):
+– Sign1 (𝑠𝑘 𝑖 ): Sample 𝑎𝑖 , 𝑏𝑖 , 𝑦𝑖 ← Z𝑞 , and compute 𝐴𝑖 ≔ 𝑔𝑎𝑖 ,
+𝐵 ≔ 𝑔𝑏𝑖 · ℎ 𝑦𝑖 , and 𝑐𝑜𝑚𝑖 ≔ Hcom (𝑝𝑘 𝑖 , 𝑏𝑖 , 𝑦𝑖 ). Then send
+(𝐴𝑖 , 𝐵𝑖 , 𝑐𝑜𝑚𝑖 ).
+– Usr1 (𝐾® = {𝑝𝑘 𝑖 }, 𝑚): Upon receiving (𝐴𝑖 , 𝐵𝑖 , 𝑐𝑜𝑚𝑖 ) from
+all signers, sample 𝛼, 𝑟 ← Z𝑞 and 𝛽𝑖 ← Z𝑞 for all 𝑖, and
+Î
+Î
+3
+compute 𝐴 ≔ 𝑗 𝐴 𝑗 , 𝐵 ≔ 𝑗 𝐵 𝑗 , and 𝑅 ≔ 𝑔𝑟 · 𝐴𝛼 · 𝐵𝛼 ·
+Î
+𝛼 3 ·𝛽 𝑗
+® 𝑝𝑘 𝑖 , 𝑅, 𝑚)
+. Then for all 𝑖 compute 𝑐 𝑖 ≔ Hsig (𝐾,
+𝑗 𝑝𝑘 𝑗
+and 𝑐𝑖 ≔ 𝑐 𝑖 ·𝛼 −3 +𝛽𝑖 . Send 𝑐𝑖 , {𝐵 𝑗 , 𝑐𝑜𝑚 𝑗 } 𝑗 to the 𝑖th signer.
+– Sign2 : Send 𝑏𝑖 , 𝑦𝑖 .
+– Usr2 : Upon receiving 𝑏 𝑗 , 𝑦 𝑗 from all signers, abort if 𝐵 𝑗 ≠
+𝑔𝑏 𝑗 · ℎ 𝑦 𝑗 or 𝑐𝑜𝑚 𝑗 ≠ Hcom (𝑝𝑘 𝑗 , 𝑏 𝑗 , 𝑦 𝑗 ) for some 𝑗. Otherwise, send {𝑏 𝑗 , 𝑦 𝑗 } 𝑗 to all signers.
+
+1
+Theorem 9. For all PPT A, AdvmBlind
+A,BM_SB (𝜆) ≤ 2 + negl(𝜆).
+
+Theorem 10. Assume the discrete logarithm problem is hard, and
+model Hcom and Hsig as random oracles. Then BM_SB is one-more
+unforgeable for all PPT algebraic adversaries in the KOSK model.
+
+6
+
+Evaluation
+
+We present proof-of-concept implementations of BM_BLS and
+BM_SB, written in Python. (Code available at https://github.com/
+k4m4/bm-poc.) We also implemented a signature-verification smart
+contract (in Solidity) for each scheme. For our evaluation, we used
+the BN254 elliptic curve (using an EIP-1964 implementation,8 with
+Rust bindings), which is estimated to provide around 100 bits of
+security [54]. We used BN254 for both schemes since, at the time of
+writing, it is the only pairing-friendly elliptic curve supported by
+Ethereum, but also the only curve over which EC addition and EC
+multiplication can be practically performed on an Ethereum smart
+contract.
+
+6.1
+
+Implementation Benchmarks
+
+Table 1 shows the sizes of the token (i.e., signature) and the public
+keys in the signing set for each scheme. A BM_BLS token 𝜎 ∈ G1
+8 https://github.com/matter-labs/eip1962
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Ioanna Karantaidou et al.
+
+is 64 bytes long, while a BM_SB token 𝜎 = (𝑅, 𝑦, 𝑧) ∈ G1 × Z𝑝 × Z𝑝
+is 128 bytes long. BM_BLS public keys can be aggregated into a
+single G1 -element that is 64 bytes long, regardless of the number
+of signers/issuers. Conversely, BM_SB does not support publickey aggregation, meaning that all public keys in the signing set
+need to be transmitted. Moreover, BM_SB public keys need to be
+accompanied by corresponding proofs of possession (not reflected
+in the numbers in Table 1).
+
+Token size
+Public key size
+G1 Z𝑝 Bytes G1
+Bytes
+BM_BLS
+1
+0
+64
+1
+64
+BM_SB
+1
+2
+128
+𝑛
+64𝑛
+Table 1: Token and public key sizes, assuming 𝑛 signers.
+
+𝑈 →𝑆
+𝑆 →𝑈
+Bytes exchanged
+G
+Z𝑝
+G Z𝑝 Per round
+Total
+BM_BLS 1 1
+0
+1
+0
+128
+128
+1 0
+𝑛
+2
+1
+32𝑛 + 160
+BM_SB 2 0 𝑛 − 1 0
+2
+32𝑛 + 32
+64𝑛 + 224
+3 0
+0
+0
+1
+32
+Table 2: Communication overhead for token issuance, measured between the user and a single signer, as a function of
+the total number of signers 𝑛.
+Constr.
+
+𝑟
+
+Construction
+
+Table 2 gives the communication costs for issuance. We record
+the number of bytes exchanged between the user and a single signer,
+expressed as a function of the total number of signers 𝑛. The data
+transferred from the user to a signer is denoted by 𝑈 → 𝑆, and
+𝑆 → 𝑈 represents the data transferred from a signer to the user.
+Figure 3 shows the execution times for issuance and verification of a single token, averaged over 10 trials. (Measurements were
+performed on a 2021 MacBook Pro laptop with a 10-core Apple
+M1 Pro processor and 16 GB of RAM.) We use Python co-routines
+to simulate communication between the user and signers, hence
+latency costs are excluded. Issuance costs account for the user’s cost
+plus the cost of all signers. Key aggregation costs are not accounted
+for. BM_BLS verification involves just a single pairing check, irrespective of number of issuers, while BM_SB verification requires
+multiple EC additions and EC multiplications, the amount of which
+grows proportionally to the number of issuers. The main bottleneck
+for BM_BLS verification is the EC multiplications performed by
+the hash-to-curve operations (more details in the next section).
+
+BM BLS.Sign
+BM BLS.Verify
+
+Smart-Contract Implementation
+
+We envision that blockchain applications can leverage blind multisignatures to enable a set of signers to issue tokens off-chain that
+can then be verified by smart contracts on-chain. An example of
+such an application is a DAO with tokenized anonymous voting,
+as discussed in the introduction. As such, we also implemented an
+Ethereum Solidity smart contract performing token verification for
+BM_BLS and BM_SB.
+For Ethereum compatibility and efficiency, we use the minSig
+approach [4] (reducing signature size at the expense of an increase
+in the public-key size). In addition, in our BM_BLS implementation
+we switch to asymmetric, Type-3 pairings. This means public keys
+are now of the form (𝑋 1, 𝑋 2 ) = (𝑔𝑥1 , 𝑔𝑥2 ) ∈ G1 ×G2 , as the user needs
+𝑋 1 to unblind, while verification and key aggregation rely on 𝑋 2 . A
+?
+
+key’s validity needs to be verified by checking 𝑒 (𝑋 1, 𝑔2 ) = 𝑒 (𝑔1, 𝑋 2 ).
+When moving to the asymmetric setting, we have to use a version
+of the AGM for asymmetric pairings [5, 17], and unforgeability will
+require the co-qdlog assumption [5].
+
+BM SB.Sign
+BM SB.Verify
+
+102
+Execution time [ms]
+
+6.2
+
+For practical on-chain token verification, we use Ethereum’s
+BN254 pre-compiled contracts to perform group operations and
+asymmetric pairing checks at reduced gas costs [10, 11, 52]. We
+adopt the hash-to-curve implementation of Fouque and Tibouchi [23,
+31, 50], since the constant-time “hash and pray” alternative is vulnerable to a gas griefing attack [41]. Our smart contract maintains
+a nullifier 𝐷 that keeps track of which tokens have been verified;
+upon successful verification of a token 𝜎, it adds H(𝜎) to 𝐷.
+In Figure 4, we show the gas costs for verifying a single token
+via our smart contract. We exclude the one-time cost of public key
+aggregation, but we include the cost of checking whether the token
+has already been presented (i.e., checking whether H(𝜎) ∈ 𝐷) and
+storing the hash of the token in the nullifier. BM_BLS verification
+requires 2 pairings and a single hash-to-curve operation; it costs ≈
+232𝐾 gas, irrespective of the number of signers. On the other hand,
+the BM_SB verification cost grows with the number of signers 𝑛.
+Verifying a BM_SB token requires computing 𝑛 hashes (SHA-256,
+in our implementation), 𝑛 + 2 elliptic-curve additions, and 3𝑛 + 2
+elliptic-curve multiplications. The cost of verifying a BM_SB token
+exceeds that of a BM_BLS token for ≥ 11 signers.
+
+101
+
+100
+
+20
+
+21
+
+22
+23
+24
+Number of issuers
+
+25
+
+26
+
+Figure 3: Execution times for issuance and verification of a
+single token.
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+BM BLS.Verify
+
+BM SB.Verify
+
+Acknowledgements
+I. Karantaidou was funded by a Protocol Labs fellowship. O. Renawi
+and J. Loss were funded by the Deutsche Forschungsgemeinschaft
+(DFG, German Research Foundation) – 507237585, and by the European Union, ERC-2023-STG, Project ID: 101116713. Views and
+opinions expressed are however those of the author(s) only and do
+not necessarily reflect those of the European Union. Neither the
+European Union nor the granting authority can be held responsible
+for them. F. Baldimtsi was funded by NSF #2143287.
+
+2500
+Gas cost [x1K]
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+2000
+1500
+1000
+500
+0
+
+References
+2
+
+0
+
+2
+
+1
+
+2
+
+3
+
+4
+
+2
+2
+2
+Number of issuers
+
+2
+
+5
+
+2
+
+6
+
+Figure 4: Ethereum gas cost for token verification, as a function of the number of signers.
+An important benefit of BM_BLS is that it supports aggregation
+of tokens that share the same issuer set (as described in Section 4).
+This can be used to improve verification costs. Table 3 shows the gas
+costs for verifying aggregate tokens issued by the same set of 11 issuers. (We use a set of size 11 since that is the threshold at which the
+cost of verifying a BM_SB token exceeds that of a BM_BLS token.)
+Costs include the fixed transaction base fee (21K gas), hashing to
+curve, performing curve additions, multiplications, and pairings,
+and checking/maintaining the nullifier; since key aggregation only
+needs to be done once, we do not include it in the costs. Note that
+verifying more than ≈ 260 BM_BLS or ≈ 100 BM_SB tokens will
+exceed Ethereum’s ≈ 30𝑀 block gas limit.
+
+BM_BLS.Ver (𝑚)
+Num. of
+tokens
+1
+2
+4
+8
+16
+32
+64
+128
+256
+512
+1024
+
+BM_SB.Ver (𝑚)
+
+Total
+
+Amortized
+
+Total
+
+232,083
+370,692
+576,120
+1,011,144
+1,814,572
+3,615,310
+6,966,217
+13,846,324
+27,277,340
+54,596,438
+110,386,321
+
+232,083
+185,346
+144,030
+126,393
+113,411
+112,978
+108,847
+108,174
+106,552
+106,634
+107,799
+
+279,746
+559,492
+1,118,984
+2,237,968
+4,475,936
+8,951,872
+17,903,744
+35,807,488
+71,614,976
+143,229,952
+286,459,904
+
+Table 3: Total and amortized gas costs for verifying multiple
+tokens issued by the same set of 11 issuers.
+
+Excluding public-key aggregation, verifying an aggregate of ℓ
+BM_BLS tokens requires 2ℓ curve additions, ℓ hash-to-point invocations, and 2 pairings. On the other hand, BM_SB tokens are
+not aggregatable, so their verification cost grows linearly with the
+number of tokens being verified. The BM_SB token verification
+cost also grows with the number of signers, as described earlier.
+
+[1] Ghous Amjad, Kevin Yeo, and Moti Yung. 2023. RSA Blind Signatures with Public
+Metadata. Available at https://eprint.iacr.org/2023/1199.
+[2] Elli Androulaki, Jan Camenisch, Angelo De Caro, Maria Dubovitskaya, Kaoutar
+Elkhiyaoui, and Björn Tackmann. 2020. Privacy-preserving auditable token
+payments in a permissioned blockchain system. In AFT 2020. ACM, 255–267.
+[3] Aragon ZK Research (AZKR). 2023. Nouns Private Voting Research Sprint Technical Report. https://research.aragon.org/nouns-tech.html.
+[4] Foteini Baldimtsi, Konstantinos Kryptos Chalkias, François Garillot, Jonas Lindstrøm, Ben Riva, Arnab Roy, Alberto Sonnino, Pun Waiwitlikhit, and Joy Wang.
+2024. Subset-optimized BLS Multi-signature with Key Aggregation. In Financial
+Cryptography 2024. Available at https://eprint.iacr.org/2023/498.
+[5] Balthazar Bauer, Georg Fuchsbauer, and Julian Loss. 2020. A Classification
+of Computational Assumptions in the Algebraic Group Model. In Advances in
+Cryptology – CRYPTO 2020, Part II (Lecture Notes in Computer Science, Vol. 12171),
+Daniele Micciancio and Thomas Ristenpart (Eds.). Springer, Heidelberg, Germany,
+Santa Barbara, CA, USA, 121–151. https://doi.org/10.1007/978-3-030-56880-1_5
+[6] Mihir Bellare and Gregory Neven. 2006. Multi-signatures in the plain publicKey model and a general forking lemma. In ACM CCS 2006: 13th Conference
+on Computer and Communications Security, Ari Juels, Rebecca N. Wright, and
+Sabrina De Capitani di Vimercati (Eds.). ACM Press, Alexandria, Virginia, USA,
+390–399. https://doi.org/10.1145/1180405.1180453
+[7] Alexandra Boldyreva. 2003. Threshold Signatures, Multisignatures and Blind Signatures Based on the Gap-Diffie-Hellman-Group Signature Scheme. In PKC 2003:
+6th International Workshop on Theory and Practice in Public Key Cryptography
+(Lecture Notes in Computer Science, Vol. 2567), Yvo Desmedt (Ed.). Springer, Heidelberg, Germany, Miami, FL, USA, 31–46. https://doi.org/10.1007/3-540-36288-6_3
+[8] Dan Boneh, Manu Drijvers, and Gregory Neven. 2018. Compact Multi-signatures
+for Smaller Blockchains. In Advances in Cryptology – ASIACRYPT 2018, Part II
+(Lecture Notes in Computer Science, Vol. 11273), Thomas Peyrin and Steven Galbraith (Eds.). Springer, Heidelberg, Germany, Brisbane, Queensland, Australia,
+435–464. https://doi.org/10.1007/978-3-030-03329-3_15
+[9] Dan Boneh, Ben Lynn, and Hovav Shacham. 2001. Short Signatures from the Weil
+Pairing. In Advances in Cryptology – ASIACRYPT 2001 (Lecture Notes in Computer
+Science, Vol. 2248), Colin Boyd (Ed.). Springer, Heidelberg, Germany, Gold Coast,
+Australia, 514–532. https://doi.org/10.1007/3-540-45682-1_30
+[10] Vitalik Buterin and Christian Reitwiessner. 2017. EIP-197: Precompiled contracts
+for optimal ate pairing check on the elliptic curve alt_bn128. https://eips.ethereum.
+org/EIPS/eip-197.
+[11] Antonio Salazar Cardozo and Zachary Williamson. 2018. EIP-1108: Reduce
+alt_bn128 precompile gas costs. https://eips.ethereum.org/EIPS/eip-1108.
+[12] Celo. 2021. Celo BLS Snarks. https://github.com/celo-org/celo-bls-snark-rs.
+[13] Melissa Chase, F. Betül Durak, and Serge Vaudenay. 2023. Anonymous Tokens with Stronger Metadata Bit Hiding from Algebraic MACs. In Advances in
+Cryptology—Crypto 2023, Part II (LNCS, Vol. 14082). Springer, 418–449. https:
+//doi.org/10.1007/978-3-031-38545-2_14
+[14] David Chaum. 1983. Blind Signature System. In Advances in Cryptology –
+CRYPTO’83, David Chaum (Ed.). Plenum Press, New York, USA, Santa Barbara,
+CA, USA, 153.
+[15] Xiaofeng Chen, Fangguo Zhang, and Kwangjo Kim. 2003. ID-based multi-proxy
+signature and blind multisignature from bilinear pairings. Proc. KIISC 3 (2003),
+11–19.
+[16] Chia Network. 2022. BLS Signatures. https://github.com/Chia-Network/blssignatures.
+[17] Geoffroy Couteau and Dominik Hartmann. 2020. Shorter Non-interactive ZeroKnowledge Arguments and ZAPs for Algebraic Languages. In Advances in Cryptology – CRYPTO 2020, Part III (Lecture Notes in Computer Science, Vol. 12172),
+Daniele Micciancio and Thomas Ristenpart (Eds.). Springer, Heidelberg, Germany,
+Santa Barbara, CA, USA, 768–798. https://doi.org/10.1007/978-3-030-56877-1_27
+[18] Elizabeth C. Crites, Chelsea Komlo, Mary Maller, Stefano Tessaro, and Chenzhi
+Zhu. 2023. Snowblind: A Threshold Blind Signature in Pairing-Free Groups.
+In Advances in Cryptology – CRYPTO 2023, Part I (Lecture Notes in Computer
+Science, Vol. 14081), Helena Handschuh and Anna Lysyanskaya (Eds.). Springer,
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Heidelberg, Germany, Santa Barbara, CA, USA, 710–742. https://doi.org/10.1007/
+978-3-031-38557-5_23
+[19] Alex Davidson, Ian Goldberg, Nick Sullivan, George Tankersley, and Filippo
+Valsorda. 2018. Privacy Pass: Bypassing Internet Challenges Anonymously. Proc.
+PETS 2018, 3 (2018), 164–180. https://doi.org/10.1515/POPETS-2018-0026
+[20] Jack Doerner, Yashvanth Kondi, Eysa Lee, Abhi Shelat, and LaKyah Tyner. 2023.
+Threshold BBS+ Signatures for Distributed Anonymous Credential Issuance.
+Available at https://eprint.iacr.org/2023/602.
+[21] Manu Drijvers, Kasra Edalatnejad, Bryan Ford, Eike Kiltz, Julian Loss, Gregory Neven, and Igors Stepanovs. 2019. On the Security of Two-Round MultiSignatures. In 2019 IEEE Symposium on Security and Privacy. IEEE Computer
+Society Press, San Francisco, CA, USA, 1084–1101. https://doi.org/10.1109/SP.
+2019.00050
+[22] Marc Fischlin. 2006. Round-Optimal Composable Blind Signatures in the Common
+Reference String Model. In Advances in Cryptology – CRYPTO 2006 (Lecture
+Notes in Computer Science, Vol. 4117), Cynthia Dwork (Ed.). Springer, Heidelberg,
+Germany, Santa Barbara, CA, USA, 60–77. https://doi.org/10.1007/11818175_4
+[23] Pierre-Alain Fouque and Mehdi Tibouchi. 2012. Indifferentiable Hashing to
+Barreto—Naehrig Curves. In LatinCrypt 2012 (LNCS). Springer, 1–17.
+[24] Georg Fuchsbauer, Eike Kiltz, and Julian Loss. 2018. The Algebraic Group Model
+and its Applications. In Advances in Cryptology – CRYPTO 2018, Part II (Lecture
+Notes in Computer Science, Vol. 10992), Hovav Shacham and Alexandra Boldyreva
+(Eds.). Springer, Heidelberg, Germany, Santa Barbara, CA, USA, 33–62. https:
+//doi.org/10.1007/978-3-319-96881-0_2
+[25] Georg Fuchsbauer, Antoine Plouviez, and Yannick Seurin. 2020. Blind Schnorr
+Signatures and Signed ElGamal Encryption in the Algebraic Group Model. In
+Advances in Cryptology – EUROCRYPT 2020, Part II (Lecture Notes in Computer
+Science, Vol. 12106), Anne Canteaut and Yuval Ishai (Eds.). Springer, Heidelberg,
+Germany, Zagreb, Croatia, 63–95. https://doi.org/10.1007/978-3-030-45724-2_3
+[26] Christina Garman, Matthew Green, and Ian Miers. 2014. Decentralized Anonymous Credentials. In ISOC Network and Distributed System Security Symposium –
+NDSS 2014. The Internet Society, San Diego, CA, USA.
+[27] Lein Harn. 1994. Group-oriented (t, n) threshold digital signature scheme and
+digital multisignature. IEE Proc. Computers and Digital Techniques 141, 5 (1994),
+307–313.
+[28] Eduard Hauck, Eike Kiltz, and Julian Loss. 2019. A Modular Treatment of Blind
+Signatures from Identification Schemes. In Advances in Cryptology – EUROCRYPT 2019, Part III (Lecture Notes in Computer Science, Vol. 11478), Yuval Ishai
+and Vincent Rijmen (Eds.). Springer, Heidelberg, Germany, Darmstadt, Germany,
+345–375. https://doi.org/10.1007/978-3-030-17659-4_12
+[29] Chloé Hébant and David Pointcheval. 2022. Traceable Constant-Size Multiauthority Credentials. In SCN 2022 (LNCS, Vol. 13409). Springer, 411–434.
+[30] IETF. 2019. IETF BLS Signature Scheme. https://datatracker.ietf.org/doc/draftboneh-bls-signature/.
+[31] IETF. 2022. IETF Hashing to Elliptic Curves. https://datatracker.ietf.org/doc/draftirtf-cfrg-hash-to-curve/.
+[32] Julia Kastner, Julian Loss, and Omar Renawi. 2023. Concurrent Security of
+Anonymous Credentials Light, Revisited. In ACM CCS 2023. ACM, 45–59.
+[33] Julia Kastner, Julian Loss, and Jiayu Xu. 2022. On Pairing-Free Blind Signature Schemes in the Algebraic Group Model. In PKC 2022: 25th International
+Conference on Theory and Practice of Public Key Cryptography, Part II (Lecture
+Notes in Computer Science, Vol. 13178), Goichiro Hanaoka, Junji Shikata, and
+Yohei Watanabe (Eds.). Springer, Heidelberg, Germany, Virtual Event, 468–497.
+https://doi.org/10.1007/978-3-030-97131-1_16
+[34] Jinho Kim, Kwangjo Kim, and Chulsoo Lee. 2002. An Efficient and Provably
+Secure Threshold Blind Signature. In ICISC 01: 4th International Conference on
+Information Security and Cryptology (Lecture Notes in Computer Science, Vol. 2288),
+Kwangjo Kim (Ed.). Springer, Heidelberg, Germany, Seoul, Korea, 318–327.
+[35] Ben Kreuter, Tancrède Lepoint, Michele Orrù, and Mariana Raykova. 2020. Anonymous Tokens with Private Metadata Bit. In Advances in Cryptology—Crypto 2020,
+Part I (LNCS, Vol. 12170). Springer, 308–336.
+[36] Alex Kroeger. 2023. Gas Prices Dashboard. https://dune.com/kroeger0x/gasprices.
+[37] Veronika Kuchta and Mark Manulis. 2014. Rerandomizable threshold blind
+signatures. In International Conference on Trusted Systems. Springer, 70–89.
+[38] Susan K. Langford. 1996. Weakness in Some Threshold Cryptosystems. In Advances in Cryptology – CRYPTO’96 (Lecture Notes in Computer Science, Vol. 1109),
+Neal Koblitz (Ed.). Springer, Heidelberg, Germany, Santa Barbara, CA, USA, 74–82.
+https://doi.org/10.1007/3-540-68697-5_6
+[39] Chin-Laung Lei, Wen-Shenq Juang, and Pei-Ling Yu. 2002. Provably secure blind
+threshold signatures based on discrete logarithm. Journal of Information Science
+and Engineering 18, 1 (2002), 23–39.
+[40] Chuan-Ming Li, Tzonelih Hwang, and Narn-Yih Lee. 1995. ThresholdMultisignature Schemes where Suspected Forgery Implies Traceability of Adversarial Shareholders. In Advances in Cryptology – EUROCRYPT’94 (Lecture
+Notes in Computer Science, Vol. 950), Alfredo De Santis (Ed.). Springer, Heidelberg,
+Germany, Perugia, Italy, 194–204. https://doi.org/10.1007/BFb0053435
+
+Ioanna Karantaidou et al.
+
+[41] Chih Cheng Liang and Kobi Gurkan. 2020. Non-constant time hash to point
+attack vector. https://github.com/thehubbleproject/hubble-contracts/issues/171.
+Accessed: 2024-04-26.
+[42] Rongxing Lu, Zhenfu Cao, and Yuan Zhou. 2005. Proxy blind multi-signature
+scheme without a secure channel. Applied mathematics and computation 164, 1
+(2005), 179–187.
+[43] Steve Lu, Rafail Ostrovsky, Amit Sahai, Hovav Shacham, and Brent Waters. 2006.
+Sequential Aggregate Signatures and Multisignatures Without Random Oracles.
+In Advances in Cryptology – EUROCRYPT 2006 (Lecture Notes in Computer Science,
+Vol. 4004), Serge Vaudenay (Ed.). Springer, Heidelberg, Germany, St. Petersburg,
+Russia, 465–485. https://doi.org/10.1007/11761679_28
+[44] Gregory Maxwell, Andrew Poelstra, Yannick Seurin, and Pieter Wuille. 2018.
+Simple Schnorr Multi-Signatures with Applications to Bitcoin. Cryptology ePrint
+Archive, Report 2018/068. https://eprint.iacr.org/2018/068.
+[45] Markus Michels and Patrick Horster. 1996. On the Risk of Disruption in Several Multiparty Signature Schemes. In Advances in Cryptology – ASIACRYPT’96
+(Lecture Notes in Computer Science, Vol. 1163), Kwangjo Kim and Tsutomu
+Matsumoto (Eds.). Springer, Heidelberg, Germany, Kyongju, Korea, 334–345.
+https://doi.org/10.1007/BFb0034859
+[46] Omid Mir, Balthazar Bauer, Scott Griffy, Anna Lysyanskaya, and Daniel Slamanig.
+2023. Aggregate Signatures with Versatile Randomization and Issuer-Hiding
+Multi-Authority Anonymous Credentials. In ACM CCS 2023. ACM, 30–44.
+[47] Jonas Nick, Tim Ruffing, and Yannick Seurin. 2021. MuSig2: Simple Two-Round
+Schnorr Multi-signatures. In Advances in Cryptology – CRYPTO 2021, Part I
+(Lecture Notes in Computer Science, Vol. 12825), Tal Malkin and Chris Peikert
+(Eds.). Springer, Heidelberg, Germany, Virtual Event, 189–221. https://doi.org/
+10.1007/978-3-030-84242-0_8
+[48] Kazuo Ohta and Tatsuaki Okamoto. 1999. Multi-signature schemes secure against
+active insider attacks. IEICE Transactions on Fundamentals of Electronics, Communications and Computer Sciences 82, 1 (1999), 21–31.
+[49] H Petersen, P Horster, and M Michels. 1995. Blind multisignature schemes and
+their relevance to electronic voting. In 11th Annual Computer Security Applications
+Conference. IEEE, 149–155.
+[50] Hubble Project. 2020. Hubble Project Solidity BLS Implementation. https://github.
+com/thehubbleproject/hubble-contracts/blob/master/contracts/libs/BLS.sol.
+[51] Deevashwer Rathee, Guru Vamsi Policharla, Tiancheng Xie, Ryan Cottone, and
+Dawn Song. 2023. ZEBRA: SNARK-based Anonymous Credentials for Practical,
+Private and Accountable On-chain Access Control. Available at https://eprint.
+iacr.org/2022/1286.
+[52] Christian Reitwiessner. 2017. EIP-196: Precompiled contracts for addition and
+scalar multiplication on the elliptic curve alt_bn128. https://eips.ethereum.org/
+EIPS/eip-196.
+[53] Thomas Ristenpart and Scott Yilek. 2007. The Power of Proofs-of-Possession:
+Securing Multiparty Signatures against Rogue-Key Attacks. In Advances in
+Cryptology – EUROCRYPT 2007 (Lecture Notes in Computer Science, Vol. 4515),
+Moni Naor (Ed.). Springer, Heidelberg, Germany, Barcelona, Spain, 228–245.
+https://doi.org/10.1007/978-3-540-72540-4_13
+[54] Yumi Sakemi, Tetsutaro Kobayashi, Tsunekazu Saito, and Riad S. Wahby. 2020.
+Pairing-Friendly Curves. Internet-Draft draft-irtf-cfrg-pairing-friendly-curves-07.
+Internet Engineering Task Force. https://datatracker.ietf.org/doc/draft-irtf-cfrgpairing-friendly-curves/07/
+[55] Claus-Peter Schnorr. 2001. Security of Blind Discrete Log Signatures against
+Interactive Attacks. In ICICS 01: 3rd International Conference on Information and
+Communication Security (Lecture Notes in Computer Science, Vol. 2229), Sihan Qing,
+Tatsuaki Okamoto, and Jianying Zhou (Eds.). Springer, Heidelberg, Germany,
+Xian, China, 1–12.
+[56] Tjerand Silde and Martin Strand. 2022. Anonymous Tokens with Public Metadata
+and Applications to Private Contact Tracing. In Financial Cryptography 2022
+(LNCS, Vol. 13411). Springer, 179–199.
+[57] Alberto Sonnino, Mustafa Al-Bassam, Shehar Bano, Sarah Meiklejohn, and George
+Danezis. 2019. Coconut: Threshold Issuance Selective Disclosure Credentials
+with Applications to Distributed Ledgers. In NDSS 2019. The Internet Society.
+[58] Alin Tomescu, Adithya Bhat, Benny Applebaum, Ittai Abraham, Guy Gueta,
+Benny Pinkas, and Avishay Yanai. 2022. Utt: Decentralized ecash with accountable
+privacy. Available at https://eprint.iacr.org/2022/452.
+[59] Raylin Tso, Zi-Yuan Liu, and Yi-Fan Tseng. 2019. Identity-based blind multisignature from lattices. IEEE Access 7 (2019), 182916–182923.
+
+A Cryptographic Definitions
+A.1 Blind Signatures
+Definition 11 (Correctness). A blind signature scheme is correct
+if for BS.Sign ⟨U (𝑚, 𝑝𝑘), S(𝑠𝑘)⟩ → 𝜎, then BS.Ver (𝑝𝑘, 𝑚, 𝜎) = 1
+with overwhelming probability.
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+For one-more unforgeability, the adversary is the user U that
+has to forge a signature on 𝑝𝑘 ∗ that did not come out of its interactions with signer that holds the secret to 𝑝𝑘 ∗ . The the one-more
+unforgeability game goes as follows: The challenger is going to fix
+the honest signer key pair (𝑠𝑘 ∗ , 𝑝𝑘 ∗ ) and respond to the adversary’s
+(𝐴) signing queries with signatures on messages of the 𝐴’s choice.
+After 𝑞 complete signing sessions during query phase, 𝐴 has to
+submit 𝑞 + 1 signatures on distinct messages during the forgery
+phase. If all signatures verify correctly, it means that a forgery has
+happened and 𝐴 wins the game. Since the challenger cannot test
+whether a message was signed during the query phase (because of
+blindness), when the number of submitted signatures during the
+forgery exceeds the number of signatures seen during the query
+phase, a forgery took place.
+Below we give the formal one-more unforgeability definition.
+We first define the signing oracle Sign𝑠𝑘 ∗ .
+Sign𝑠𝑘 ∗ : Its functionality is similar to the oracle defined for multisignatures in Section A.2. It simulates the honest signer’s execution
+of BS.Sign ⟨ S(𝑠𝑘 ∗ )⟩ and it outputs some intermediate value that
+can be used to compute the final signature.
+Definition 12 (One-More Unforgeability). For a blind signature
+BS be the following game:
+scheme BS, let game OMUF𝐴
+• Setup: The challenger generates the parameters and a key
+pair (𝑠𝑘 ∗, 𝑝𝑘 ∗ ). It runs the adversary 𝐴(par, 𝑝𝑘 ∗ ).
+∗
+• Queries: 𝐴 interacts with the signing oracle Sign𝑠𝑘 ∗ (𝑠𝑘 ) .
+∗
+∗
+∗ ,
+• Output: 𝐴 submits a tuple of forgeries (𝜎1 , 𝑚 1 ), . . . , (𝜎ℓ+1
+∗
+∗
+𝑚 ℓ+1 ) and wins if BS.Ver( 𝑝𝑘 , 𝑚𝑖 , 𝜎𝑖 ) = 1 ∀𝑖 ∈ [ℓ + 1] and
+the number of valid signatures received from its interaction
+with the challenger during the Query phase is not more than
+ℓ. If 𝐴 wins, the game outputs true.
+Then BS is one-more unforgeable (OMUF) if for any probabilistic
+polynomial time adversary 𝐴,
+OMUF
+BS
+Adv𝐴,BS
+(𝜆) := Pr[OMUF𝐴
+= true] = negl(𝜆)
+
+The second security property of blind signatures is that of blindness, i.e. the signer or a third party looking at a signing transcript
+cannot link a signature to its corresponding signing session.
+The idea of the blindness game is the following: The adversarial
+entity 𝐴 is the signer. In the malicious signer model [22], a key
+pair (𝑠𝑘, 𝑝𝑘) and two messages are picked by the signer 𝐴. The
+challenger of the blindness game can interact with 𝐴 and outputs
+two signatures. The signatures correspond to the messages picked
+by 𝐴 and 𝐴 is allowed to keep the transcripts of the signing sessions. In order to win the game, 𝐴 has to link each transcript to its
+corresponding message/signature.
+Below we give the formal blindness definition.
+Definition 13 (Blindness). Given a blind signature scheme BS =
+BS be the following game:
+(KGen, Sign, Ver) let game Blind𝐴
+The adversary 𝐴 picks a pair of keys (𝑠𝑘, 𝑝𝑘) and messages 𝑚 0 ,
+𝑚 1 . The challenger picks 𝑏 ∈ {0, 1} and runs two signing sessions
+as the user. 𝐴 participates in the signing sessions as the signer 𝑆
+and is given back 𝜎0, 𝜎1 by the challenger. 𝐴 has to output a bit 𝑏 ′ ,
+and wins if 𝑏 ′ = 𝑏. If 𝐴 wins, the game outputs true.
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+BS is blind if for any probabilistic polynomial time adversary 𝐴,
+𝐵𝑙𝑖𝑛𝑑
+BS
+Adv𝐴,BS
+(𝜆) := Pr[Blind𝐴
+= true] ≤
+
+A.2
+
+1
++ 𝑛𝑒𝑔𝑙 (𝜆).
+2
+
+Multi-Signatures
+
+We define the security model for multi-signatures that support key
+aggregation.
+Security Model. A multi-signature should satisfy the properties
+of correctness and unforgeability (i.e. an adversarial user should
+not be able to forge a signature that verifies under apk for a set of
+signers where at least one signer is honest).
+We start with correctness for multi-signatures, which guarantees
+that if all signers participate honestly, then the final signature will
+verify under the aggregate key computed on their public keys.
+Definition 14 (Correctness). A multi-signature scheme is correct
+if for every 𝑛, 𝑖 ∈ [𝑛], (𝑠𝑘 𝑖 , 𝑝𝑘 𝑖 ) ← MS.KGen(1𝜆 ) and for every
+𝑚, if all signers with public keys in 𝐾® participate in the interactive
+MS.Sign then the output is a signature 𝜎 such that MS.Ver (apk, 𝑚,
+®
+𝜎) = 1 with overwhelming probability for apk = MS.KAgg (𝐾).
+For unforgeability, even if an adversary has corrupted all but one
+signer with public key 𝑝𝑘 ∗ , the adversary should still not be able to
+forge a signature that verifies under an apk that includes 𝑝𝑘 ∗ . The
+honest keys (𝑠𝑘 ∗ , 𝑝𝑘 ∗ ) are generated and stored by the challenger.
+The unforgeability adversary can query on messages of its choice
+and see signatures under {𝑝𝑘 ∗ } or its supersets. In order for the
+adversary to win, it has to submit a forgery on a new message 𝑚 ∗
+signed by a set of public keys that includes 𝑝𝑘 ∗ .
+Below we give the formal unforgeability definition. The signing
+oracle Sign𝑠𝑘 ∗ simulates one signer running algorithm Sign. It takes
+as input the parameters par, the signer’s secret key 𝑠𝑘 ∗ and the
+message 𝑚. For concurrent security, the oracle runs many open
+sessions, each one identified by its session number, whereas in the
+sequential setting, the oracle returns only messages for the current
+open session and will not initiate a new one before this is complete.
+Definition 15 (Unforgeability). For multisignature scheme MS,
+MS be the following game:
+let EUF-CMA𝐴
+• Setup: The challenger generates a key pair (𝑠𝑘 ∗, 𝑝𝑘 ∗ ) for
+the honest signer. It runs the adversary 𝐴(par, 𝑝𝑘 ∗ ).
+• Queries: 𝐴 picks a message 𝑚 and queries the signing oracle
+∗
+Sign𝑠𝑘 ∗ (𝑠𝑘 ,·) . This step can be repeated multiple times for
+different inputs 𝑚.
+• Output: 𝐴 outputs 𝜎 ∗ , 𝑚 ∗ , 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 } and succeeds
+® no signing queries were made on 𝑚 ∗ , and
+if 𝑝𝑘 ∗ ∈ 𝐾,
+® 𝑚 ∗, 𝜎 ∗ ) = 1.
+MS.Ver (KAgg(𝐾),
+MS is EUF-CMA-secure (existentially unforgeable under chosenmessage attacks) if for any PPT adversary 𝐴,
+AdvEUF-CMA (𝜆) := Pr[EUF-CMAMS = true] = 𝑛𝑒𝑔𝑙 (𝜆)
+𝐴,MS
+
+𝐴
+
+A stronger adversary. A stronger definition for unforgeability
+requires the keys set 𝐾® to be known to the signers and the adversary
+∗ ∗ ®∗
+𝐴 has never queried Sign𝑠𝑘 ∗ (𝑠𝑘 ,𝑚 ,𝐾 ) , where 𝐾® ∗ was used in the
+adversary’s forgery. It is satisfied by Schnorr-based multi-signature
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+schemes [44, 47]. In these schemes, the set of signers is embedded
+in the signature share and cannot be easily changed.
+
+A.3
+
+The ROS Problem
+
+Definition 16 (Random Inhomogeneities in an Overdetermined System of Linear Equations (ROS) [25, 55]). Let G be a group of prime
+order 𝑞 with generator 𝑔. For a positive integer ℓ ∈ Z+ , an adversary
+A, a hash function Hros : Z𝑞ℓ x Ω → Z𝑞 modeled as a random oracle
+for an arbitrary set Ω, define the game ℓ-ROS as follows.
+• Setup. Ais executed with 𝑞 and ℓ as input, and it gets oracle
+access to Hros .
+• Online phase. The game simulates the oracle Hros for Aand
+responds to its queries.
+• Output. The game outputs 1 iff Aterminates and outputs (i)
+pair-wise distinct tuples ( 𝜌®1, 𝑎𝑢𝑥 1 ), . . . , ( 𝜌®ℓ+1, 𝑎𝑢𝑥 ℓ+1 ), and
+(ii) (𝑐 1, . . . , 𝑐 ℓ ) ∈ Z𝑞ℓ , such that for all 𝑖 ∈ [ℓ + 1] the equality
+∑︁
+𝜌𝑖,𝑗 · 𝑐 𝑗 = Hros ( 𝜌®𝑖 , 𝑎𝑢𝑥𝑖 ).
+𝑗 ∈ [ℓ ]
+
+B
+
+Unforgeability of Blind BLS
+
+Theorem 17. Given an algebraic adversary 𝐴 making 𝑞−1 parallel
+signing queries and 𝑄 random oracle queries against the blind BLS
+scheme, there is a PPT algorithm that breaks 𝑞-dlog in the ROM with
+OMUF (𝜆).
+probability at least ( 21 − 𝑝1 ) Adv𝐴,BLS
+Proof overview. Our proof involves two possible strategies on the
+challenger side, one of them is picked at random in the beginning:
+the secret 𝑥 is either embedded in the random oracle’s responses
+or in the honest signer’s public key, the adversary 𝐴 is unaware
+of the strategy used and unable to plan their attack accordingly.
+A successful forgery results in solving for 𝑥 and in the first case
+reduces to the discrete logarithm problem and in the second case
+to the 𝑞-dlog problem with overwhelming probability. To picture
+why, in the second case, 𝑞 − 1 queries to the signing oracle are using
+𝑞 powers of the unknown 𝑥 in the exponent. We use the AGM to
+exctract 𝑞 equations from the forgery and we show that not all
+equations are trivial. Our reduction uses the 𝑞-dlog instance to
+simulate 𝑞 − 1 signing queries. The scheme’s unforgeability overall
+relies on 𝑞-dlog assumption as the problem’s hardness also implies
+the discrete logarithm assumption and covers both strategies.
+Proof. For simplicity we focus first on the case where 𝑞 = 2.
+So we have an adversary 𝐴 who makes a single signing query and
+then outputs two forgeries. Let 𝑋 = 𝑔𝑥 be the signing public key.
+Let ℎ 1, . . . , ℎ𝑄 be the responses 𝐴 receives to its random-oracle
+queries. Let 𝑚 1 denote the query 𝐴 makes to the signing oracle.
+Note that 𝐴 must also provide a representation of 𝑚 1 with respect
+Î
+𝛾
+to 𝑔, 𝑋, ℎ 1, . . . , ℎ𝑄 , so 𝑚 1 = 𝑔𝛼 𝑋 𝛽 𝑖 ∈ [𝑄 ] ℎ𝑖 𝑖 .
+In response to the signing query, 𝐴 receives 𝑠 1 = 𝑚𝑥1 . When
+𝐴 outputs its forgeries (𝑚 1, 𝜎1 ) and (𝑚 2, 𝜎2 ), we assume w.l.o.g.
+that 𝑚 1, 𝑚 2 were queried to the random oracle, and arrange the
+indices so that H(𝑚 1 ) = ℎ 1 and H(𝑚 2 ) = ℎ 2 . If these are valid
+forgeries then 𝜎 𝑗 = ℎ𝑥𝑗 for 𝑗 = 1, 2. Note further that 𝐴 must provide
+Î
+
+𝛾𝑖,𝑗
+𝛿
+representations of 𝜎1, 𝜎2 , say 𝜎 𝑗 = 𝑔𝛼 𝑗 𝑋 𝛽 𝑗
+· 𝑠 1 𝑗 , for
+𝑖 ∈ [𝑄 ] ℎ𝑖
+𝑗 = 1, 2. Thus,
+
+Ioanna Karantaidou et al.
+
+ℎ𝑥𝑗 = 𝜎 𝑗
+
+=
+
+!
+Ö 𝛾
+𝛿
+ℎ𝑖 𝑖,𝑗 · 𝑠 1 𝑗
+𝑖
+!
+Ö 𝛾
+𝛿 ·𝑥
+𝑖,𝑗
+𝛼𝑗 𝛽𝑗𝑥
+𝑔 𝑔
+ℎ𝑖
+· 𝑚1 𝑗
+
+=
+
+Ö 𝛾
+ℎ𝑖 𝑖,𝑗
+𝑔𝛼 𝑗 𝑔𝛽 𝑗 𝑥
+
+=
+
+𝑔𝛼 𝑗 𝑋 𝛽 𝑗
+
+𝑖
+
+!
+𝑔𝛼 𝑔𝛽𝑥
+
+𝑖
+
+!
+Ö 𝛾 𝛿 𝑗 ·𝑥
+ℎ𝑖 𝑖
+
+(1)
+
+𝑖
+
+or, by some algebra:
+′
+
+′′ 2
+
+𝑔𝛼 𝑗 +𝛽 𝑗 𝑥+𝛽 𝑗 𝑥
+
+Ö 𝛾𝑖,𝑗 +𝛾 ′ 𝑥
+𝑖,𝑗
+ℎ𝑖
+=1
+
+(2)
+
+𝑖
+′
+for 𝑗 = 1, 2, where 𝛽 ′𝑗 , 𝛽 ′′
+𝑗 , 𝛾𝑖,𝑗 are efficiently computable.
+There are now two cases: either for some 𝑗, 𝑖 the exponent of
+′ 𝑥) is non-zero, or for all 𝑗, 𝑖
+ℎ𝑖 in the 𝑗th equation (i.e., 𝛾𝑖,𝑗 + 𝛾𝑖,𝑗
+the exponent of ℎ𝑖 in the 𝑗th equation is zero. If 𝐴 succeeds with
+probability 𝜖, then either the first or second case must happen with
+probability at least 𝜖/2.
+Assume the first case happens with probability at least 𝜖/2. We
+can use this to solve the discrete-logarithm problem with probability
+at least 𝜖/2 − 1/𝑝 as follows. Given 𝑌 , set the public key to 𝑋 = 𝑔𝑥
+for known, uniform 𝑥 ∈ Z𝑝 . For the 𝑖th hash query, program the
+response to be ℎ𝑖 = 𝑔𝑠𝑖 𝑌 𝑟𝑖 for uniform 𝑠𝑖 , 𝑟𝑖 ∈ Z𝑝∗ . (If ℎ𝑖 = 1 for
+some 𝑖 then we can solve for log𝑔 𝑌 directly, so we assume this
+does not happen in what follows.) Since 𝑥 is known, queries to
+the signing oracle can be answered easily. If 𝐴 forges and the first
+case happens then, except with probability 1/𝑝, we get an equation
+of the form 𝑔𝐴𝑌 𝐵 = 1 with 𝐴, 𝐵 known and 𝐵 ≠ 0, which allows
+us to solve for log𝑔 𝑌 . To see this is the case, note that all the
+exponents in (2) are known, Í
+and so weÍ have an equation of the
+Î
+form 𝑔𝑎 · 𝑖 (𝑔𝑠𝑖 𝑌 𝑟𝑖 )𝑏𝑖 = 𝑔𝑎+ 𝑖 𝑏𝑖 𝑠𝑖 · 𝑌 𝑖 𝑏𝑖 𝑟𝑖 = 1, with 𝑎 and the
+{𝑏𝑖 } known, and at least one of the {𝑏𝑖 } non-zero. Letting 𝑖 be the
+largest index for which 𝑏𝑖 is non-zero and viewing {𝑏 𝑗 } 𝑗 <𝑖 as fixed,
+note that 𝑟𝑖 is uniform from 𝐴’s point of view and there is at most
+Í
+one non-zero value of 𝑏𝑖 for which 𝑖 𝑏𝑖 𝑟𝑖 = 0. This concludes the
+analysis of the first case.
+Before continuing, we analyze (2) in more detail. Assume we are
+′ 𝑥 = 0. Call an
+in the second case, so for all 𝑗, 𝑖 we have 𝛾𝑖,𝑗 + 𝛾𝑖,𝑗
+′
+equation of this form trivial if 𝛾𝑖,𝑗 = 0 (which implies 𝛾𝑖,𝑗 = 0). We
+claim that it is not possible for all equations to be trivial. To see
+this, note that (using equation (1))
+
+𝛿 𝑗 · 𝛾𝑖
+𝑖≠𝑗
+′
+𝛾𝑖,𝑗
+=
+𝛿 𝑗 · 𝛾𝑖 − 1 𝑖 = 𝑗 .
+
+Thus, all equations are trivial only if 𝛿 1, 𝛿 2, 𝛾 1, 𝛾 2 are such that
+𝛿 1 · (𝛾 1, 𝛾 2 )
+
+=
+
+(1, 0)
+
+𝛿 2 · (𝛾 1, 𝛾 2 )
+
+=
+
+(0, 1).
+
+But since the vector (𝛾 1, 𝛾 2 ) ∈ Z𝑝2 spans a vector space of dimension
+at most 1, this is impossible.
+Returning to the main proof, assume the second case happens
+with probability at least 𝜖/2; we use this to solve the 2-dlog as2
+sumption with probability at least 𝜖/2. Given 𝑌1 = 𝑔𝑥 , 𝑌2 = 𝑔𝑥 ,
+we set the public key equal to 𝑋 = 𝑌1 and program ℎ𝑖 = 𝑔𝑟𝑖
+(for uniform 𝑟𝑖 ∈ Z𝑝∗ ) for all 𝑖. When 𝐴 makes signing query
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Î 𝛾
+𝛽Î 𝑟𝛾
+𝑚 1 = 𝑔𝛼 𝑋 𝛽 𝑖 ℎ𝑖 𝑖 , we answer it with 𝑠 1 = 𝑌1𝛼 𝑌2 𝑖 𝑌1 𝑖 𝑖 . When
+𝐴 outputs its forgeries, we derive equations as in (2), e.g.,
+𝛽′
+
+𝛽 ′′ Ö 𝑟 𝛾
+𝑟𝑖 𝛾 ′
+𝑔 𝑖 𝑖,𝑗 𝑌1 𝑖,𝑗 = 1
+𝑖
+
+We show:
+
+𝑔𝛼 𝑗 𝑌1 𝑗 𝑌2 𝑗
+
+Theorem 18. BM_BLS is unconditionally blind.
+
+′ are efficiently computable. Since we are
+for 𝑗 = 1, 2, where 𝛾𝑖,𝑗 , 𝛾𝑖,𝑗
+′
+
+𝑟𝑖 𝛾
+in the second case, we know that 𝑔𝑟𝑖 𝛾𝑖,𝑗 𝑌1 𝑖,𝑗 = 1 for all 𝑖, 𝑗. As we
+
+have shown above, it is not possible for all equations to be trivial;
+′ ≠ 0. We can use any such
+thus, for some 𝑖, 𝑗 it must hold that 𝛾𝑖,𝑗
+non-trivial equation to solve for 𝑥 = log𝑔 𝑌1 . This completes the
+proof when 𝑞 = 2.
+We sketch how to extend the above argument for arbitrary 𝑞 > 2.
+The key thing that changes is that now 𝐴’s queries to the signing
+oracle can also depend on answers to previous signing queries.
+Thus, in general, when 𝐴 makes its 𝑗th query 𝑚 𝑗 to the signing
+oracle it now provides a representation in terms of 𝑔, 𝑋, {ℎ𝑖 }𝑖 ∈ [𝑄 ] ,
+and {𝑠 𝑖 }𝑖< 𝑗 . However, it is easy to show by induction that this
+allows derivation of a representation of the form
+Í𝑗
+
+𝑘
+
+𝑚 𝑗 = 𝑔 𝑘=0 𝛽 𝑗,𝑘 𝑥 ·
+
+Ö
+
+Í 𝑗 −1
+
+ℎ𝑖 𝑘=0
+
+𝛾𝑖,𝑗,𝑘 𝑥 𝑘
+
+(3)
+
+𝑖 ∈ [𝑄 ]
+
+where the {𝛽 𝑗,𝑘 } and {𝛾𝑖,𝑗,𝑘 } are efficiently computable. Thus, the
+analogue of (2) for the 𝑞 forgeries output by 𝐴 becomes
+Í𝑞
+
+𝛽′
+
+𝑔 𝑘=0 𝑗,𝑘
+
+𝑥𝑘
+
+Ö
+
+Í𝑞−1
+
+𝛾′
+
+ℎ𝑖 𝑘=0 𝑖,𝑗,𝑘
+
+𝑥𝑘
+
+=1
+
+(4)
+
+𝑖 ∈ [𝑄 ]
+′ } are efficiently comfor 𝑗 = 1, . . . , 𝑞, where the {𝛽 ′𝑗,𝑘 } and {𝛾𝑖,𝑗,𝑘
+putable. As before, we have two cases: either for some 𝑗, 𝑖 the exponent of ℎ𝑖 in the 𝑗th equation is non-zero, or for all 𝑗, 𝑖 the exponent of ℎ𝑖 in the 𝑗th equation is zero. A reduction to the discretelogarithm problem in the first case is the same as before, so we
+focus on the second case.
+Í𝑞−1 ′
+As before, in the second case we have 𝑘=0 𝛾𝑖,𝑗,𝑘
+𝑥 𝑘 = 0 for
+′
+all 𝑗, 𝑖, and we call an equation of this form trivial if 𝛾𝑖,𝑗,1
+= 0.
+We again claim that it is impossible for all equations to be trivial.
+𝑞
+Indeed, define the vectors 𝛾®𝑗 = (𝛾 1,𝑗,1, . . . , 𝛾𝑞,𝑗,1 ) ∈ Z𝑝 for 𝑗 =
+1, . . . , 𝑞 − 1, where 𝛾®𝑗 corresponds to the vector of exponents of
+ℎ 1, . . . , ℎ𝑞 for the 𝑗th signing query of 𝐴. Then all equations can be
+Í𝑞−1
+trivial only if there exist 𝛿 1,1, . . . , 𝛿𝑞,𝑞−1 such that 𝑗=1 𝛿𝑖,𝑗 · 𝛾®𝑗 =
+𝑞
+
+C Proofs for BM_BLS
+C.1 Blindness
+
+𝑒𝑖 ∈ Z𝑝 , for 𝑖 = 1, . . . , 𝑞, where 𝑒𝑖 is the vector that is 1 at position 𝑖
+and 0 everywhere else. But since the {®
+𝛾 𝑗 } span a vector space of
+dimension at most 𝑞 − 1, and the {𝑒𝑖 } are 𝑞 linearly independent
+vectors, this is clearly impossible.
+With this in place, we now show how to solve the 𝑞-dlog assumption when the second case happens with probability at least 𝜖/2.
+𝑞
+Given 𝑌1 = 𝑔𝑥 , . . . , 𝑌𝑞 = 𝑔𝑥 , we set the public key equal to 𝑋 = 𝑌1
+𝑟
+𝑖
+and program ℎ𝑖 = 𝑔 , where 𝑟𝑖 ∈ Z𝑝∗ is uniform. When 𝐴 makes its
+𝑗th signing query as in (3), we answer it with
+Î𝑗
+Î 𝑗 −1 𝑟𝑖 ·𝛾𝑖,𝑗,𝑘
+𝛽 𝑗,𝑘 Î
+We have 𝑘=0 𝑌𝑘+1
+· 𝑖 ∈ [𝑄 ] 𝑘=0 𝑌𝑘+1
+for 𝑗 = 1, . . . , 𝑞 − 1.
+When 𝐴 outputs its forgeries, we derive equations as in (4) and find
+Í𝑞−1 ′
+′
+𝑖, 𝑗 for which 𝑘=0 𝛾𝑖,𝑗,𝑘
+𝑥 𝑘 = 0 and 𝛾𝑖,𝑗,1
+≠ 0. We then use that
+equation to solve for 𝑥.
+□
+
+Proof. Let 𝐴 be an adversary controlling 𝑛 signers, picking two
+messages 𝑚 0 , 𝑚 1 , and playing the game of Definition 3. At the end
+of the game, 𝐴 holds two transcripts 𝑡𝑏 = {𝑚𝑏1 , . . . , 𝑚𝑏𝑛 , 𝑠𝑏1 , . . . , 𝑠𝑏𝑛 }
+1−𝑏 1−𝑏
+1−𝑏
+and 𝑡 1−𝑏 = {𝑚 1−𝑏
+1 , . . . , 𝑚𝑛 , 𝑠 1 , . . . , 𝑠 𝑛 } and signatures 𝜎0 , 𝜎1 .
+All elements in 𝑡𝑏 , 𝑡 1−𝑏 are independent from 𝑚 0 , 𝑚 1 , 𝜎0 , 𝜎1 .
+□
+
+C.2
+
+One-More Unforgeability of BM_BLS
+
+We sketch a proof of Theorem 4 based on the proof of Theorem 17.
+Proof. 𝐴’s output forgery consists of (𝑚 1 , 𝜎1 , 𝐾®1 ), . . . , (𝑚𝑞 , 𝜎𝑞 ,
+𝐾®𝑞 ). Let 𝑋 = 𝑔𝑥 be the public key of the honest signer, given to 𝐴.
+For the forgery to be valid, 𝑋 will be included in all key sets 𝐾®1 ,
+. . . , 𝐾®𝑞 . Let ℎ 1, . . . , ℎ𝑄 be the responses 𝐴 receives to its randomoracle queries. Let 𝑚 𝑗 be the 𝑗th query to the signing oracle and
+𝑠 𝑗 the output. Together with 𝑚 𝑗 , 𝐴 provides a representation in
+terms of 𝑔, 𝑋, {ℎ𝑖 }𝑖 ∈ [𝑄 ] , and {𝑠 𝑖 }𝑖< 𝑗 , i.e. all the group elements
+given so far, including previous signing queries. For every element
+𝑍 submitted in the forgery (𝑍 ∈{𝜎 𝑗 } for 𝑗 ∈ [𝑞], or 𝑍 ∈{𝑋 𝑗,𝑡 },
+𝑋 𝑗,𝑡 ∈ 𝐾® 𝑗 and for 𝑡 ∈ [|𝐾® 𝑗 |]), it also provides a representation in
+terms of 𝑔, 𝑋, {ℎ𝑖 }𝑖 ∈ [𝑄 ] , and {𝑠 𝑖 }𝑖 ∈ [𝑞−1] . 𝑍 can also be written in
+Í𝑞
+Í𝑞
+𝑘 Î
+𝛾𝑖,𝑗,𝑘 𝑥 𝑘
+the following form 𝑍 = 𝑔 𝑘=0 𝛽 𝑗,𝑘 𝑥 · 𝑖 ∈ [𝑄 ] ℎ𝑖 𝑘=0
+where
+the {𝛽 𝑗,𝑘 } and {𝛾𝑖,𝑗,𝑘 } are efficiently computable.
+When 𝐴 outputs its forgery, we assume it has queried the random
+oracle Hagg for every element in 𝐾® 𝑗 that outputs an element 𝑎 𝑗,𝑡 in
+Z𝑝∗ . Without loss of generality, we assume that the honest signer’s
+key appears first in every set 𝐾® 𝑗 , 𝑋 𝑗,1 = 𝑋 . We also assume w.l.o.g.
+that 𝑚 1 , . . . , 𝑚𝑞 were queried to the random-oracle H, and arrange
+the indices so that H(𝑚 1 ) = ℎ 1 , . . . , H(𝑚𝑞 ) = ℎ𝑞 .
+From the validity of the signatures it holds that
+𝑎 𝑗,1 𝑥+
+
+𝜎𝑗 = ℎ𝑗
+
+Í
+
+𝑡 𝑎 𝑗,𝑡 (log𝑔 𝑋 𝑗,𝑡 +
+
+Í
+
+𝑖 ∈ [𝑄 ] logℎ𝑖 𝑋 𝑗,𝑡 )
+
+(5)
+
+for 𝑗 ∈ [𝑞], 𝑖 ∈ [𝑄] and 𝑡 ∈ [|𝐾® 𝑗 |]. Since all 𝜎 𝑗 , 𝑋 𝑗,𝑡 have the
+form of 𝑍 , we can efficiently move all terms in one side, group the
+exponents and derive an equation of the form
+Í𝑞
+Ö Í𝑞 𝛾 ′ 𝑥 𝑘
+𝛽′ 𝑥𝑘
+𝑔 𝑘=0 𝑗,𝑘
+ℎ𝑖 𝑘=0 𝑖,𝑗,𝑘
+=1
+(6)
+𝑖 ∈ [𝑄 ]
+′ } are efficiently computable.
+for 𝑗 = 1, . . . , 𝑞, where {𝛽 ′𝑗,𝑘 , 𝛾𝑖,𝑗,𝑘
+
+As before, we have two cases: either for some 𝑗, 𝑖 the exponent of
+ℎ𝑖 in the 𝑗th equation is non-zero, or for all 𝑗, 𝑖 the exponent of ℎ𝑖 in
+the 𝑗th equation is zero. If 𝐴 succeeds with probability 𝜖, then either
+the first or second case must happen with probability at least 𝜖/2.
+When the second case happens, we derive 𝛿 1,1 , . . . , 𝛿𝑞,𝑞−1 such that
+Í𝑞−1
+𝑞
+𝑗=1 𝛿𝑖,𝑗 · 𝛾®𝑗 = 𝑒𝑖 ∈ Z𝑝 for 𝑖 = 1, . . . , 𝑞, where 𝛾®𝑗 corresponds
+to the vector of exponents of ℎ 1, . . . , ℎ𝑞 for the 𝑗th signing query
+of 𝐴. 𝑒𝑖 = 0® happens when the adversary outputs a signature 𝜎𝑖
+such that the exponent of ℎ𝑖 in (5) has the linear term in 𝑥 equal
+to zero. Since 𝐴 does not control the outputs 𝑎®𝑖 = (𝑎𝑖,1, . . . , 𝑎𝑖,| 𝐾® | )
+𝑖
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+of Hagg , this happens with probability 𝑄/𝑝. From the union bound,
+the probability that one 𝑒𝑖 is the zero vector is less than 𝑞 ·𝑄/𝑝. With
+probability at least 𝜖/2−𝑞 ·𝑄/𝑝, the 2nd case happens and 𝑒 1, . . . , 𝑒𝑞
+are non-zero vectors. Then, a reduction to the 𝑞-dlog problem is
+the same as before.
+We now focus on the first case. When we handle case one the
+secret key 𝑥 is picked and known and it holds that the exponent of
+at least one hash query in Equation 6 is non-zero. We again program
+the response for the 𝑖th hash query to be ℎ𝑖 = 𝑔𝑠𝑖 𝑌 𝑟𝑖 for uniform
+𝑠𝑖 , 𝑟𝑖 ∈ Z𝑝∗ and from (6), get an equation of the form 𝑔𝐴𝑌 𝐵 = 1 with
+𝐴, 𝐵 known and 𝐵 ≠ 0, except with probability 1/𝑝.
+𝐵
+We can derive an equation 𝑔𝐴𝑌 𝐵1 (𝑌 2 ) 2 = 1 and solve a quadratic equation for log𝑔 𝑌 .
+□
+
+D
+
+One-More MitM Security of mID
+
+Ioanna Karantaidou et al.
+
+session vid∗ ∈ [𝑄 Ver ] when it makes the Ver1 query for this session9 . It follows that
+𝑔
+
+𝑝𝑘 1 [𝑅
+
+ℎ
+
+∗]
+
+vid
+𝑅vid∗ = 𝑔 [𝑅vid∗ ] · ℎ [𝑅vid∗ ] · 𝑝𝑘 1
+Ö
+A𝑝𝑖𝑑 [𝑅 ∗ ]
+y𝑝𝑖𝑑 ·B𝑝𝑖𝑑 [𝑅 ∗ ]
+vid .
+·
+A𝑝𝑖𝑑 vid · ℎ
+
+(8)
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+
+We substitute Equation (8) in Equation (7)
+𝑔
+
+𝑝𝑘 1 [𝑅
+
+ℎ
+
+𝑔 [𝑅vid∗ ] · ℎ [𝑅vid∗ ] · 𝑝𝑘 1
+
+vid∗ ]
+
+·
+
+Ö
+
+A𝑝𝑖𝑑 [𝑅
+
+A𝑝𝑖𝑑
+
+vid∗ ]
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+
+·ℎ
+
+y𝑝𝑖𝑑 ·B𝑝𝑖𝑑 [𝑅
+
+vid∗ ]
+
+·
+
+3
+𝑐 vid∗ ,𝑗 +𝑦vid
+∗
+𝑝𝑘 𝑗
+= 𝑔𝑧vid∗ · ℎ 𝑦vid∗ .
+
+Ö
+
+(9)
+
+𝑗 ∈ [𝑛]
+
+In this section, we prove Theorem 8.
+Proof overview. We follow the framework used to prove the
+OMUF security of BS [ 𝑓1 ] [18]. In particular, we show that in order for an adversary to win Game ℓ-OMMIM against mID, it must
+either win Game ℓ-ROS for ℓ = 1 (see Def. 16), which is shown
+to be information-theoretically hard in [25], or it must solve the
+dlog problem. To this end, we proceed via a series of games to rule
+out bad events regarding the algebraic representation of the group
+elements submitted by the algebraic adversary A upon Ver1 queries.
+In Game1 , we show that A cannot use 𝑝𝑘 1 in the representation
+of the group element 𝐵, because otherwise, this is equivalent to
+solving dlog𝑔 𝑝𝑘 1 . Then, in Game2 , we show that A cannot use the
+group elements ℎ and 𝑝𝑘 1 in the representations of the public keys
+of the corrupted provers 𝑝𝑘 𝑘 for 2 ≤ 𝑘 ≤ 𝑛. If ℎ or 𝑝𝑘 1 occur in the
+representation of any 𝑝𝑘 𝑘 , a reduction wins the dlog game. Next,
+we show in Game3 that using the group element A𝑝𝑖𝑑 of a prover
+session 𝑝𝑖𝑑 in the representation of 𝑅𝑣𝑖𝑑 of a successful verifier
+session 𝑣𝑖𝑑 forces A to make a Prove3 query for the session 𝑝𝑖𝑑,
+otherwise a reduction can win the dlog game. Then, we show in
+Game4 that the value 𝑦 𝑣𝑖𝑑 at the verifier side of successful verifier
+sessions must satisfy a certain equation; otherwise, a reduction
+can win the dlog game. Finally, in Games Game5 -Game8 , we show
+that a reduction wins the dlog game unless A can solve the 1-ROS
+problem.
+Proof. Let A be an adversary running the ℓ-OMMIM game
+against mID. A behaves as a man-in-the-middle between the prover
+and the verifier. Assume A wins ℓ-OMMIMmID . It follows that
+it closes ℓ + 1 verifier sessions successfully. It follows that each
+successful verifier session vid∗ satisfies the equation
+Ö
+3
+𝑐 vid∗ ,𝑗 +𝑦vid
+∗
+𝑅vid∗ ·
+𝑝𝑘 𝑗
+= 𝑔𝑧vid∗ · ℎ 𝑦vid∗ .
+(7)
+𝑗 ∈ [𝑛]
+
+As A is algebraic, it submits a representation for each group
+element it outputs using the group elements of its input. Specifically,
+if there are 𝑄 Prove open honest prover sessions, the group elements
+in A’s input are 𝑔, 𝑝𝑘 1, ℎ, A𝑝𝑖𝑑 , B𝑝𝑖𝑑 for 𝑝𝑖𝑑 ∈ [𝑄 Prove ], and the
+group elements in its output are 𝐴vid∗ ,𝑘 , 𝐵 vid∗ ,𝑘 on the verifier side
+and {𝐵 𝑗 } 𝑗 ∈ [𝑛] on the prover side, for vid∗ ∈ 𝑄 Ver and 𝑘 ∈ [𝑛].
+Let (𝑔 [𝑅vid∗ ] , ℎ [𝑅vid∗ ] , 𝑝𝑘 1 [𝑅vid∗ ] , A𝑝𝑖𝑑 [𝑅 ∗ ] , B𝑝𝑖𝑑 [𝑅 ∗ ] ) be the re
+vid
+vid
+presentations A submits of the group element 𝑅vid∗ of the verifier
+
+We proceed to rule out bad cases regarding Equation (9) that
+prevent our reduction R0 from solving the dlog problem. We define
+the following series of games:
+Game0 . This game is identical to Game ℓ-OMMIM. Let BAD1
+denote the event in which A makes a Prove2 query of the form (𝑐,
+{𝐵 𝑗 } 𝑗 ∈ [𝑛] ), and there exists 𝑗 ′ ∈ [𝑛] such that 𝑝𝑘 1 [𝐵 𝑗 ′ ] ≠ 0, and A
+closes this session later successfully via a Prove3 query.
+Game1 . This game is identical to the previous game, except that
+it aborts and outputs 0 if the event BAD1 occurs.
+dlog
+
+Claim 1. Pr[BAD1 ] ≤ AdvR
+
+.
+
+1
+
+Proof. We construct a reduction R1 that takes a dlog challenge
+𝑈 as input, sets 𝑝𝑘 1 ≔ 𝑈 , runs A with input 𝑝𝑘 1 , and simulates
+the honest prover’s and verifier’s oracles for the adversary. While
+the simulation of the verifier’s oracles is done as described by the
+protocol, the prover’s oracles are simulated as follows:
+• Prove1 (): increment 𝑝𝑖𝑑, sample z𝑝𝑖𝑑 , 𝑢𝑝𝑖𝑑,1, 𝑢𝑝𝑖𝑑,2 ← Z𝑞 ,
+−𝑢
+
+compute and return A𝑝𝑖𝑑 ≔ 𝑔z𝑝𝑖𝑑 · 𝑝𝑘 1 𝑝𝑖𝑑,1 , B𝑝𝑖𝑑 ≔ 𝑔𝑢𝑝𝑖𝑑,2 .
+• Prove2 (𝑝𝑖𝑑, c𝑝𝑖𝑑 , {𝐵𝑘 }𝑘 ∈ [𝑛] ): convert the representations of
+𝐵𝑘 for all 𝑘 ∈ [𝑛] to the basis (𝑔, ℎ) if the representation does
+not contain 𝑝𝑘 1 component, and let 𝑦𝑘 be the respective ℎ
+Í
+component. Define ỹ𝑝𝑖𝑑 ≔ 𝑛𝑘=2 𝑦𝑘 , compute and return
+1
+
+y𝑝𝑖𝑑 ≔ (𝑢𝑝𝑖𝑑,1 − c𝑝𝑖𝑑 ) 3 − ỹ𝑝𝑖𝑑 , and b𝑝𝑖𝑑 ≔ 𝑢𝑝𝑖𝑑,2 − y𝑝𝑖𝑑 · 𝑤.
+If there exists a 𝐵𝑘 containing a 𝑝𝑘 1 component in its representation, mark it as 𝐵𝑘∗ for later processing, and compute and
+1
+
+return y𝑝𝑖𝑑 ≔ (𝑢𝑝𝑖𝑑,1 − c𝑝𝑖𝑑 ) 3 , and b𝑝𝑖𝑑 ≔ 𝑢𝑝𝑖𝑑,2 − y𝑝𝑖𝑑 · 𝑤.
+• Prove3 (pid, {𝑏𝑘 , 𝑦𝑘 }𝑘 ∈ [𝑛] ): if any 𝐵𝑘 was marked as 𝐵𝑘∗ in
+the Prove2 query, return ⊥. Abort and return 0 if there is
+𝑘 ∈ [𝑛] with 𝑔𝑏𝑘 · ℎ 𝑦𝑘 ≠ 𝐵𝑘 . Return z𝑝𝑖𝑑 .
+The initial value of pid is 0.
+We note the following regarding this simulation:
+
+9 The representation of 𝑅 ∗ consists of the representation of both 𝐴 ∗ and 𝐵 ∗
+vid
+vid
+vid
+since 𝑅vid∗ = 𝐴vid∗ · 𝐵 vid∗
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+
+
+V(𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 })
+
+P𝑖 (𝑝𝑘 𝑖 = 𝑔𝑠𝑘 𝑖 , 𝑠𝑘 𝑖 )
+𝑎𝑖 , 𝑏𝑖 ← Z𝑞 , 𝑦𝑖 ← Z𝑞∗
+𝐴𝑖 ≔ 𝑔𝑎𝑖
+𝐴𝑖 ,𝐵𝑖
+
+−−−−−−−−−→
+Wait for all provers to commit
+Î
+Î
+𝐴 ≔ 𝑗 ∈ [𝑛] 𝐴 𝑗 , 𝐵 ≔ 𝑗 ∈ [𝑛] 𝐵 𝑗
+For all 𝑗 ∈ [𝑛] : 𝑐 𝑗 ← Z𝑞
+𝑐𝑖 ,{𝐵 𝑗 } 𝑗 ∈ [𝑛]
+
+←−−−−−−−−−−−−−−−
+𝑏𝑖 ,𝑦𝑖
+
+−−−−−−−−−→
+Wait for all provers to send openings for 𝐵𝑖
+If ∃𝑖 ∈ [𝑛] : 𝐵𝑖 ≠ 𝑔𝑏𝑖 · ℎ 𝑦𝑖 ∨ 𝑦𝑖 = 0:
+Abort
+Í
+𝑦 ≔ 𝑗 ∈ [𝑛] 𝑦 𝑗 , 𝑅 ≔ 𝐴 · ℎ 𝑦
+{ (𝑏 𝑗 ,𝑦 𝑗 ) } 𝑗 ∈ [𝑛]
+
+←−−−−−−−−−−−−−−−−−
+If ∃𝑗 ∈ [𝑛] : 𝐵 𝑗 ≠ 𝑔𝑏 𝑗 · ℎ 𝑦 𝑗 :
+Abort
+Í
+𝑦 ≔ 𝑗 ∈ [𝑛] 𝑦 𝑗
+𝑧𝑖 ≔ 𝑎𝑖 + (𝑐𝑖 + 𝑦 3 ) · 𝑠𝑘 𝑖
+𝑧𝑖
+
+−−−−−−→
+Wait for all provers to respond
+Í
+𝑧 ≔ 𝑗 ∈ [𝑛] 𝑧 𝑗
+Î
+𝑐 +𝑦 3
+If 𝑅 · 𝑗 ∈ [𝑛] 𝑝𝑘 𝑗 𝑗
+≠ 𝑔𝑧 · ℎ 𝑦 :
+Abort
+
+
+
+
+
+Figure 5: Multi-identification scheme mID executed by 𝑛 provers and a verifier.
+(1) The response (y𝑝𝑖𝑑 , b𝑝𝑖𝑑 ) to Prove2 queries is a valid opening
+to B𝑝𝑖𝑑 of the Prove1 response. In particular, we have
+𝑔
+
+b𝑝𝑖𝑑
+
+·ℎ
+
+y𝑝𝑖𝑑
+
+𝑢𝑝𝑖𝑑,2 −y𝑝𝑖𝑑 ·𝑤
+
+=𝑔
+
+𝑢𝑝𝑖𝑑,2
+
+=𝑔
+
+·ℎ
+
+−y𝑝𝑖𝑑
+
+·ℎ
+
+R1 computes 𝑠𝑘 1 = dlog𝑔 𝑝𝑘 1 = dlog𝑔𝑈 as
+
+y𝑝𝑖𝑑
+
+·ℎ
+
+𝑠𝑘 1 =
+
+𝑏𝑘∗ + 𝑤 · 𝑦𝑘∗ − 𝑔 [𝐵 ∗ ] + 𝑤 · ℎ [𝐵 ∗ ]
+𝑘
+
+𝑘
+
+.
+𝑝𝑘 1 [𝐵 ∗ ]
+
+y𝑝𝑖𝑑
+
+𝑘
+
+This equation is solvable because 𝑝𝑘 1 [𝐵 ∗ ] ≠ 0, hence the claim. □
+
+𝑢𝑝𝑖𝑑,2
+
+=𝑔
+
+𝑘
+
+=B𝑝𝑖𝑑 .
+
+dlog
+
+(2) The simulation satisfies perfect correctness if A computes
+𝐵 𝑗 for all 𝑗 ∈ [𝑛] honestly. Let 𝑦 ∗ ≔ y𝑝𝑖𝑑 + ỹ𝑝𝑖𝑑 = (𝑢𝑝𝑖𝑑,1 −
+1
+
+c𝑝𝑖𝑑 ) 3 . Then, it must hold that
+
+0
+1
+It follows from this claim that AdvGame
+≥ AdvGame
+− AdvR ;
+A
+A
+1
+therefore, we assume that A wins Game1 .
+Define BAD2 as the event that there is 2 ≤ 𝑖 ≤ 𝑛 with ℎ [𝑝𝑘 𝑖 ] ≠
+0 ∨ 𝑝𝑘 1 [𝑝𝑘 ] ≠ 0.
+𝑖
+
+c +𝑦 ∗3
+c +𝑦 ∗3
+𝑅 · 𝑝𝑘 1𝑝𝑖𝑑
+= A𝑝𝑖𝑑 · ℎ y𝑝𝑖𝑑 · 𝑝𝑘 1𝑝𝑖𝑑
+= 𝑔z𝑝𝑖𝑑 · ℎ y𝑝𝑖𝑑 .
+
+Game2 . This game is identical to Game1 , except that it aborts
+and outputs 0 if BAD2 occurs.
+
+It holds that
+c
+
+A𝑝𝑖𝑑 · ℎ y𝑝𝑖𝑑 · 𝑝𝑘 1𝑝𝑖𝑑
+
+dlog
+
+Claim 2. Pr[BAD2 ] ≤ 12 · AdvR
+
++𝑦 ∗3
+1
+
+−𝑢
+
+c
+
+= 𝑔z𝑝𝑖𝑑 · 𝑝𝑘 1 𝑝𝑖𝑑,1 · ℎ y𝑝𝑖𝑑 · 𝑝𝑘 1𝑝𝑖𝑑
+
++( (𝑢𝑝𝑖𝑑,1 −c𝑝𝑖𝑑 ) 3 ) 3
+
+−𝑢
+
+= 𝑔z𝑝𝑖𝑑 · 𝑝𝑘 1 𝑝𝑖𝑑,1 · ℎ y𝑝𝑖𝑑 · 𝑝𝑘 1 𝑝𝑖𝑑,1
+𝑢
+
+= 𝑔z𝑝𝑖𝑑 · ℎ y𝑝𝑖𝑑 .
+If there is a marked 𝐵𝑘∗ , R1 transforms its representation to the
+basis (𝑔, ℎ, 𝑝𝑘 1 ) by computing 𝑔 [𝐵 ∗ ] , ℎ [𝐵 ∗ ] , 𝑝𝑘 1 [𝐵 ∗ ] such that the
+𝑘
+
+𝑔 [𝐵 ∗ ]
+
+𝑘
+
+𝑘
+
+𝑝𝑘 1 [𝐵 ∗ ]
+
+ℎ [𝐵 ∗ ]
+
+equality 𝑔 𝑘 · ℎ 𝑘 · 𝑝𝑘 1
+= 𝐵𝑘∗ holds. Then, it takes the
+∗
+opening of 𝐵𝑘∗ sent in the Prove3 query, i.e. 𝑏𝑘∗ , 𝑦𝑘∗ such that 𝑔𝑏𝑘 ·
+∗
+ℎ 𝑦𝑘 = 𝐵𝑘∗ . These two representation of 𝐵𝑘∗ allow R1 to compute
+dlog𝑔 𝑝𝑘 1 as follows: We know that
+𝑔
+
+∗
+
+𝑘
+
+∗
+
+ℎ
+
+𝑝𝑘 1 [𝐵 ∗ ]
+
+𝑔 [𝐵𝑘 ] · ℎ [𝐵𝑘 ] · 𝑝𝑘 1
+
+𝑘
+
+∗
+
+∗
+
+= 𝑔𝑏𝑘 · ℎ 𝑦𝑘 .
+
+By taking the discrete logarithm of both sides we get
+𝑔 [𝐵 ∗ ] + 𝑤 · ℎ [𝐵 ∗ ] + 𝑠𝑘 1 · 𝑝𝑘 1 [𝐵 ∗ ] = 𝑏𝑘∗ + 𝑤 · 𝑦𝑘∗ .
+𝑘
+
+𝑘
+
+𝑘
+
+.
+
+2
+
+Proof. Assuming A submits a proof of possession for each corrupted public key 𝑝𝑘 𝑘 for 2 ≤ 𝑘 ≤ 𝑛 (we assume it submits all
+the secret keys 𝑠𝑘 𝑘 ), we show that if there is a winning verifier
+session under a set of public keys 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 } and there
+exists 2 ≤ 𝑖 ≤ 𝑛 with ℎ [𝑝𝑘 𝑖 ] ≠ 0 or 𝑝𝑘 1 [𝑝𝑘 ] ≠ 0, then the reduction
+𝑖
+R2 wins the dlog game.
+Given a dlog challenge 𝑈 and an adversary A running Game2 ,
+R2 flips a coin and behaves as follows:
+• On Heads. R2 embeds 𝑈 in ℎ and simulates the honest pro
+ver’s oracles exactly as described by the protocol. It computes dlog𝑔𝑈 if A submits a set of keys 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 },
+and there exists 2 ≤ 𝑖 ≤ 𝑛, such that the representation of
+𝑝𝑘 𝑖 contains an ℎ component or B𝑝𝑖𝑑 component for some
+prover session 𝑝𝑖𝑑 (recall that B𝑝𝑖𝑑 = 𝑔b𝑝𝑖𝑑 · ℎ y𝑝𝑖𝑑 ). If ℎ [𝑝𝑘 𝑖 ]
+= B𝑝𝑖𝑑 [𝑝𝑘 ] = 0 for all 𝑝𝑖𝑑 ∈ 𝑄 Prove and all 𝑖 ∈ [𝑛], R2
+𝑖
+
+aborts and outputs ⊥. Knowing that 𝑝𝑘 𝑖 = 𝑔𝑔 [𝑝𝑘𝑖 ] · ℎℎ [𝑝𝑘𝑖 ]
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Ioanna Karantaidou et al.
+
+(note that R2 knows the discrete logarithms of all group elements that A may use in the representation of 𝑝𝑘 𝑖 except ℎ,
+therefore, it can aggregate all non-ℎ components as a single
+𝑔 component), and hence 𝑠𝑘 𝑖 = 𝑔 [𝑝𝑘 𝑖 ] + dlog𝑔ℎ · ℎ [𝑝𝑘 𝑖 ] , R2
+computes and outputs
+dlog𝑔𝑈 = dlog𝑔ℎ =
+
+𝑠𝑘 𝑖 − 𝑔 [𝑝𝑘 𝑖 ]
+.
+ℎ [𝑝𝑘 𝑖 ]
+
+• On Tails. Given a discrete logarithm challenge 𝑈 , R2 behaves as follows. First, it chooses a public parameter pp =
+(G, 𝑞, 𝑔, ℎ) with known 𝑤 = dlog𝑔ℎ, sets 𝑝𝑘 1 = 𝑈 , and runs
+A with input 𝑝𝑘 1 (and access to pp). During the execution of
+A, R2 simulates the verifier’s and the honest prover’s oracles.
+It simulates the verifier’s oracles Ver1 ,Ver2 , and Ver3 exactly
+as described by the protocol mID. For the simulation of the
+prover’s oracles, it defines 𝑝𝑖𝑑 ≔ 0 and simulates the oracles
+as follows:
+– Prove1 (): Sample z𝑝𝑖𝑑 , 𝑢𝑝𝑖𝑑,1, 𝑢𝑝𝑖𝑑,2 ← Z𝑞 and return
+−𝑢
+
+A𝑝𝑖𝑑 ≔ 𝑔z𝑝𝑖𝑑 · 𝑝𝑘 1 𝑝𝑖𝑑,1 , B𝑝𝑖𝑑 ≔ 𝑔𝑢𝑝𝑖𝑑,2 . Increment 𝑝𝑖𝑑.
+– Prove2 (𝑝𝑖𝑑, c𝑝𝑖𝑑 , {𝐵𝑘 }𝑘 ∈ [𝑛] ): convert the representations
+of 𝐵𝑘 for all 𝑘 ∈ [𝑛] to the basis (𝑔, ℎ) (this is possible
+because 𝑝𝑘 1 is the only group element with unknown
+discrete logarithm and due to Game1 that 𝑝𝑘 1 [𝐵𝑘 ] = 0 for
+all 𝐵𝑘 ), and let 𝑦𝑘 be the respective ℎ component. Define
+Í
+ỹ𝑝𝑖𝑑 ≔ 𝑛𝑘=2 𝑦𝑘 , compute and return y𝑝𝑖𝑑 ≔ (𝑢𝑝𝑖𝑑,1 −
+1
+
+c𝑝𝑖𝑑 ) 3 − ỹ𝑝𝑖𝑑 , and b𝑝𝑖𝑑 ≔ 𝑢𝑝𝑖𝑑,2 − y𝑝𝑖𝑑 · 𝑤.
+– Prove3 (pid, {𝑏𝑘 , 𝑦𝑘 }𝑘 ∈ [𝑛] ): abort and return 0 if there is
+𝑘 ∈ [𝑛] with 𝑔𝑏𝑘 · ℎ 𝑦𝑘 ≠ 𝐵𝑘 . Return z𝑝𝑖𝑑 .
+
+Proof. We show that if there is an accepting verifier session
+vid∗ and a prover session pid with A𝑝𝑖𝑑 [𝑅 ∗ ] ≠ 0 and pid was not
+vid
+closed via a Prove3 query, then there is a reduction R3 that wins
+the dlog game.
+Given a dlog challenge 𝑈 and an adversary A running Game0 and
+triggering the said event, we construct R3 as follows: R3 samples
+𝑤 ← Z𝑞 , and chooses public parameter pp = (G, 𝑞, 𝑔, ℎ = 𝑔𝑤 ).
+Then, it samples 𝑠𝑘 1 ← Z𝑞 , computes 𝑝𝑘 1 ≔ 𝑔𝑠𝑘 1 , and runs A with
+input 𝑝𝑘 1 and access to pp. It simulates the verifier’s oracles for
+A as described by the protocol mID, initializes 𝑝𝑖𝑑 ≔ 0, samples
+𝑝𝑖𝑑 ∗ ← [𝑄 Prove1 ], and simulates the prover’s oracles as follows:
+• Prove1 (): increment 𝑝𝑖𝑑, sample 𝑎𝑝𝑖𝑑 , b𝑝𝑖𝑑 ← Z𝑞 , y𝑝𝑖𝑑 ←
+Z𝑞∗ . If 𝑝𝑖𝑑 ≠ 𝑝𝑖𝑑 ∗ , compute A𝑝𝑖𝑑 ≔ 𝑔𝑎𝑝𝑖𝑑 , otherwise set
+A𝑝𝑖𝑑 ≔ 𝑈 . Finally, compute B𝑝𝑖𝑑 ≔ 𝑔b𝑝𝑖𝑑 · ℎ y𝑝𝑖𝑑 and return
+(𝑝𝑖𝑑, A𝑝𝑖𝑑 , B𝑝𝑖𝑑 ).
+• Prove2 (𝑝𝑖𝑑, 𝑐 𝑝𝑖𝑑 , {𝐵𝑘,𝑝𝑖𝑑 }𝑘 ∈ [𝑛] ): return (b𝑝𝑖𝑑 , y𝑝𝑖𝑑 ).
+• Prove3 (𝑝𝑖𝑑, ⊥): abort if there is 𝑘 ∈ [𝑛] with 𝐵𝑘 ≠ 𝑔𝑏𝑘 · ℎ 𝑦𝑘
+Í
+or 𝑝𝑖𝑑 = 𝑝𝑖𝑑 ∗ . Otherwise, compute 𝑦 ≔ 𝑘 ∈ [𝑛] 𝑦𝑘 , z𝑝𝑖𝑑
+3
+≔ 𝑎𝑝𝑖𝑑 + (𝑐 𝑝𝑖𝑑 + 𝑦 ) · 𝑠𝑘, and return z𝑝𝑖𝑑 .
+If A terminates and closes ℓ + 1 verifier sessions successfully, R3
+finds a successful verifier session vid∗ satisfying A𝑝𝑖𝑑 ∗ [𝑅 ∗ ] ≠ 0.
+vid
+Per correctness, this state satisfies Equation (9). Using the internal
+view of the reduction, we substitute A𝑝𝑖𝑑 ≔ 𝑔𝑎𝑝𝑖𝑑 , A𝑝𝑖𝑑 ∗ = 𝑈 =
+𝑔dlog𝑔𝑈 for 𝑝𝑖𝑑 ∈ [𝑄 Prove1 ]\{𝑝𝑖𝑑 ∗ } in Equation (9), which gives the
+equation
+𝑔
+
+·ℎ
+
+R2 computes dlog𝑔𝑈 if A outputs 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 }, and there
+exists 2 ≤ 𝑖 ≤ 𝑛, such that the representation of 𝑝𝑘 𝑖 contains a
+𝑝𝑘 1 component or A𝑝𝑖𝑑 component for some prover session pid
+𝑦
+(recall that A𝑝𝑖𝑑 = 𝑔z𝑝𝑖𝑑 · 𝑝𝑘 1
+
+A may use in the representation of 𝑝𝑘 𝑖 except 𝑝𝑘 1 , therefore, it
+can aggregate all non-𝑝𝑘 1 components as a single 𝑔 component),
+and hence 𝑠𝑘 𝑖 = 𝑔 [𝑝𝑘 𝑖 ] + dlog𝑔ℎ · ℎ [𝑝𝑘 𝑖 ] , R2 computes and outputs
+𝑠𝑘 𝑖 −𝑔 [𝑝𝑘 ]
+
+𝑖
+dlog𝑔𝑈 = dlog𝑔 𝑝𝑘 1 = 𝑝𝑘
+.
+1 [𝑝𝑘 𝑖 ]
+
+dlog
+
+Game3 . This game is identical to Game2 , except that it aborts
+and outputs 0 if BAD3 occurs.
+Claim 3. Let 𝑄 Prove1 be the number of Prove1 queries made by A.
+dlog
+
+1
+Then Pr[BAD3 ] ≤ 𝑄 Prove
+· AdvR
+1
+
+3
+
+.
+
+vid∗ ]
+
+·𝑔
+
+𝑎𝑝𝑖𝑑 ·A𝑝𝑖𝑑 [𝑅
+
+Ö
+
+·
+
+dlog𝑔𝑈 ·A𝑝𝑖𝑑 ∗ [𝑅
+
+𝑔
+
+vid∗ ]
+
+vid∗ ]
+
+·
+
+𝑝𝑖𝑑≠𝑝𝑖𝑑
+
+ℎ
+
+y𝑝𝑖𝑑 ·B𝑝𝑖𝑑 [𝑅
+
+vid∗ ]
+
+Ö
+
+·
+
+3
+𝑐 vid∗ ,𝑗 +𝑦vid
+∗
+
+𝑝𝑘 𝑗
+
+= 𝑔𝑧vid∗ · ℎ 𝑦vid∗ .
+
+(10)
+
+𝑗 ∈ [𝑛]
+
+By taking the discrete logarithm of both sides, we get
+𝑔 [𝑅vid∗ ] + 𝑤 · ℎ [𝑅vid∗ ] + 𝑠𝑘 1 · 𝑝𝑘 1 [𝑅vid∗ ] + dlog𝑔𝑈 · A𝑝𝑖𝑑 ∗ [𝑅 ∗ ] +
+vid
+∑︁
+𝑤 · y𝑝𝑖𝑑 ∗ · B𝑝𝑖𝑑 ∗ [𝑅 ∗ ] +
+𝑎𝑝𝑖𝑑 · A𝑝𝑖𝑑 [𝑅 ∗ ] + 𝑤 · y𝑝𝑖𝑑
+vid
+
+vid
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+∗
+
+𝑝𝑖𝑑≠𝑝𝑖𝑑
+
+·B𝑝𝑖𝑑 [𝑅
+
+□
+
+2
+1
+Per this claim, AdvGame
+≥ AdvGame
+− 12 · AdvR ; therefore,
+A
+A
+2
+we assume that A must ensure that ℎ [𝑝𝑘 𝑖 ] = 𝑝𝑘 1 [𝑝𝑘 ] = 0 and
+𝑖
+win Game2 .
+Next, we define BAD3 as the event that there is a successful verifier session vid∗ and a prover session 𝑝𝑖𝑑 ∈ 𝑄 Prove with A𝑝𝑖𝑑 [𝑅 ∗ ] ≠
+vid
+0 and A did not close 𝑝𝑖𝑑 via a Prove3 query successfully.
+
+y𝑝𝑖𝑑 ∗ ·B𝑝𝑖𝑑 ∗ [𝑅
+
+vid∗ ]
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+∗
+
+∗
+
+3 +𝑐
+for (𝑦 ∗ = y𝑝𝑖𝑑
+𝑝𝑖𝑑,1 + ỹ𝑝𝑖𝑑 )) . If
+𝑝𝑘 1 [𝑝𝑘 ] = A𝑝𝑖𝑑 [𝑝𝑘 ] = 0 for all 𝑝𝑖𝑑 ∈ 𝑄 Prove and all 𝑖 ∈ [𝑛], R2
+𝑖
+𝑖
+𝑝𝑘 1 [𝑝𝑘 ]
+𝑖
+aborts and outputs ⊥. Knowing that 𝑝𝑘 𝑖 = 𝑔𝑔 [𝑝𝑘𝑖 ] · 𝑝𝑘 1
+(note
+that R2 knows the discrete logarithms of all group elements that
+
+𝑝𝑘 1 [𝑅
+
+ℎ
+
+𝑔 [𝑅vid∗ ] · ℎ [𝑅vid∗ ] · 𝑝𝑘 1
+
+vid∗ ]
+
+·
+
+∑︁
+
+3
+𝑠𝑘 𝑗 · (𝑐 vid∗ ,𝑗 + 𝑦vid
+∗ ) = 𝑧 vid∗ + 𝑤 · 𝑦 vid∗ .
+
+(11)
+
+𝑗 ∈ [𝑛]
+
+Note that the discrete logarithms of all group elements that may
+occur in the representation of 𝑝𝑘 𝑗 for all 𝑗 ∈ [𝑛] are known to the
+reduction R3 ; therefore, any representation of 𝑝𝑘 𝑗 submitted by A
+can be transformed to the basis 𝑔, which allows R3 to efficiently
+compute 𝑠𝑘 𝑗 = dlog𝑔 𝑝𝑘 𝑗 .
+Then R3 computes
+dlog𝑔𝑈 =
+
+𝐶
+−A𝑝𝑖𝑑 ∗ [𝑅
+
+,
+
+(12)
+
+vid∗ ]
+
+where 𝐶 = 𝑔 [𝑅vid∗ ] + 𝑤 · ℎ [𝑅vid∗ ] + 𝑠𝑘 1 · 𝑝𝑘 1 [𝑅vid∗ ] + 𝑤 · y𝑝𝑖𝑑 ∗ ·
+Í
+B𝑝𝑖𝑑 ∗ [𝑅 ∗ ] + 𝑝𝑖𝑑 ∈ [𝑄 Prove ] 𝑎𝑝𝑖𝑑 · A𝑝𝑖𝑑 [𝑅 ∗ ] + 𝑤 · y𝑝𝑖𝑑 · B𝑝𝑖𝑑 [𝑅 ∗ ] ·
+vid
+
+Í
+
+𝑝𝑖𝑑≠𝑝𝑖𝑑 ∗
+
+vid
+
+3
+𝑗 ∈ [𝑛] 𝑠𝑘 𝑗 · (𝑐 vid∗ ,𝑗 + 𝑦 vid∗ ) − 𝑧 vid∗ − 𝑤 · 𝑦 vid∗ .
+
+vid
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+If the event BAD3 occurs, A𝑝𝑖𝑑 ∗ [𝑅 ∗ ] ≠ 0; therefore, this equavid
+tion is defined, which allows R3 to compute the dlog𝑔𝑈 successfully
+if it guesses 𝑝𝑖𝑑 ∗ correctly and embeds 𝑈 in 𝐴𝑝𝑖𝑑 ∗ (otherwise R3
+1 , hence the claim. □
+aborts), which occurs with probability 𝑄 Prove
+1
+
+dlog
+
+1 ·Adv
+3
+2
+Per this claim, we have AdvGame
+≥ AdvGame
+− 𝑄 Prove
+A
+A
+R3 .
+1
+Since A wins Game2 we assume in the following that A wins Game3 .
+Let BAD4 be an event that occurs if there is a successful verifier
+session vid∗ with
+∑︁
+𝑦vid∗ ≠ ℎ [𝑅vid∗ ] +
+y𝑝𝑖𝑑 · B𝑝𝑖𝑑 [𝑅 ∗ ] .
+(13)
+vid
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+
+Game4 . This game is identical to Game3 , except that it aborts
+and outputs 0 if event BAD4 occurs.
+dlog
+
+Claim 4. Pr[BAD4 ] ≤ AdvR
+
+4
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+
+·ℎ
+
+y𝑝𝑖𝑑 ·B𝑝𝑖𝑑 [𝑅
+
+vid∗ ]
+
+·
+
+3
+𝑐 vid∗ ,𝑗 +𝑦vid
+∗
+
+𝑝𝑘 𝑗
+
+= 𝑔𝑧vid∗ · ℎ 𝑦vid∗ .
+
+(14)
+
+𝑗 ∈ [𝑛]
+
+Taking the discrete logarithm of both sides, we get
+𝑔 [𝑅vid∗ ] + 𝑤 · ℎ [𝑅vid∗ ] + 𝑠𝑘 1 · 𝑝𝑘 1 [𝑅vid∗ ] +
+
+∑︁
+
+𝑎𝑝𝑖𝑑
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+
+·A𝑝𝑖𝑑 [𝑅
+
++ 𝑤 · y𝑝𝑖𝑑 · B𝑝𝑖𝑑 [𝑅
+∗]
+
+vid
+
+vid
+
+vid∗ ]
+
+Í
+≠ 0 ⇒ 𝑦vid∗ ≠ ℎ [𝑅vid∗ ] + 𝑝𝑖𝑑 ∈ [𝑄 Prove ] y𝑝𝑖𝑑 · B𝑝𝑖𝑑 [𝑅 ∗ ] .
+vid
+□
+dlog
+
+3
+4
+Thus AdvGame
+≥ AdvGame
+− AdvR , and thus we assume
+A
+A
+4
+that A wins Game4 and that Event BAD4 does not occur.
+Next, we define the event BAD5 as the event that occurs iff for
+all successful verifier sessions vid∗ , the equation
+∑︁
+−𝑝𝑘 1 [𝑅vid∗ ] −
+((y𝑝𝑖𝑑 + ỹ𝑝𝑖𝑑 ) 3 + c𝑝𝑖𝑑 ) · A𝑝𝑖𝑑 [𝑅 ∗ ] −
+vid
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+3
+
+∑︁
+©
+ª
+B𝑝𝑖𝑑 [𝑅 ∗ ] · y𝑝𝑖𝑑 + ℎ [𝑅vid∗ ] ® − 𝑐 vid∗ ,1 = 0
+(16)
+­
+vid
+𝑝𝑖𝑑
+∈
+[𝑄
+]
+Prove
+«
+¬
+holds. We further define the sub-events BAD5,1 , BAD5,2 , BAD5,3 ,
+and BAD5,4 such that
+BAD5 = BAD5,1 ∨ BAD5,2 ∨ BAD5,3 ∨ BAD5,4,
+
+.
+
+Proof. Assume A closes ℓ + 1 verifier sessions successfully, and
+there exists a successful verifier session vid∗ satisfying 𝑦vid∗ ≠
+Í
+ℎ [𝑅vid∗ ] + 𝑝𝑖𝑑 ∈ [𝑄 Prove ] y𝑝𝑖𝑑 · B𝑝𝑖𝑑 [𝑅 ∗ ] . We construct a reduction
+vid
+R4 that exploits A to win the dlog game. Given a discrete logarithm
+challenge 𝑈 , R4 chooses a public parameter pp ≔ (G, 𝑞, 𝑔, ℎ) with
+ℎ = 𝑈 , samples 𝑠𝑘 1 ← Z𝑞 , sets 𝑝𝑘 1 ≔ 𝑔𝑠𝑘 1 , and runs A with input
+𝑝𝑘 1 and access to pp on Game4 . It simulates the honest prover’s
+oracles and the verifier’s oracles exactly as described by the protocol
+mID.
+Finally, when A terminates and closes ℓ + 1 verifier session successfully, each successful session vid∗ satisfies Equation (9). From
+the internal state of the prover, we know that A𝑝𝑖𝑑 = 𝑔𝑎𝑝𝑖𝑑 . We
+substitute this value in Equation (9) and get the equation
+Ö
+𝑝𝑘 1 [𝑅 ∗ ]
+𝑎𝑝𝑖𝑑 ·A𝑝𝑖𝑑 [𝑅 ∗ ]
+𝑔
+ℎ
+vid
+vid
+𝑔 [𝑅vid∗ ] · ℎ [𝑅vid∗ ] · 𝑝𝑘 1
+·
+𝑔
+Ö
+
+B𝑝𝑖𝑑 [𝑅
+
++
+∗]
+
+∑︁
+
+3
+𝑠𝑘 𝑗 · (𝑐 vid∗ ,𝑗 + 𝑦vid
+∗)
+
+𝑗 ∈ [𝑛]
+
+= 𝑧 vid∗ + 𝑤 · 𝑦vid∗ .
+
+where
+• BAD5,1 is the event that occurs if the event BAD5 occurs,
+and there exists a verifier session vid∗ such that for all prover
+sessions 𝑝𝑖𝑑 ∈ [𝑄 Prove ], either B𝑝𝑖𝑑 [𝑅 ∗ ] = 0, or B𝑝𝑖𝑑 [𝑅 ∗ ]
+vid
+vid
+≠ 0 and A makes a Prove2 query for the session 𝑝𝑖𝑑 before
+∗
+making a Ver1 query for the session vid .
+• BAD5,2 is the event that occurs if the event BAD5 ∧ ¬BAD5,1
+occurs, and there exists prover sessions 𝑝𝑖𝑑 1, . . . , 𝑝𝑖𝑑 𝑘 for
+2 ≤ 𝑘 ≤ 𝑄 Prove and a successful verifier session vid∗ such
+that B𝑝𝑖𝑑 𝑗
+≠ 0 for all 𝑗.
+[𝑅vid∗ ]
+
+• BAD5,3 is the event that occurs if the event BAD5 ∧¬(BAD5,1
+∨BAD5,2 ) occurs, and there exists verifier sessions vid∗ 1, . . . ,
+vid∗𝑘 for 2 ≤ 𝑘 ≤ 𝑄 Prove , and a prover session 𝑝𝑖𝑑 ∈
+[𝑄 Prove ] with B𝑝𝑖𝑑 [𝑅 ∗ ] ≠ 0 for all 𝑗 ∈ [𝑘].
+vid 𝑗
+
+• BAD5,4 is the event that occurs if the event BAD5 ∧¬(BAD5,1
+∨ BAD5,2 ∨ BAD5,3 ) occurs. That is, for all successful verifier
+sessions vid∗ , there exists exactly one prover session 𝑝𝑖𝑑 with
+B𝑝𝑖𝑑 [𝑅 ∗ ] ≠ 0, and for all prover sessions 𝑝𝑖𝑑, there exists
+vid
+exactly one successful verifier session vid∗ with B𝑝𝑖𝑑 [𝑅 ∗ ] ≠
+vid
+0. Additionally, if B𝑝𝑖𝑑 [𝑅 ∗ ] ≠ 0 holds, A makes a Prove2
+vid
+query for 𝑝𝑖𝑑 before it makes a Ver1 query for vid∗ .
+Game5 . This game is identical to Game4 , except that it aborts
+and outputs 0 if the event BAD5,1 occurs.
+
+(15)
+
+Note that R4 can compute 𝑠𝑘 𝑗 for 𝑗 ∈ [𝑛] such that 𝑝𝑘 𝑗 = 𝑔𝑠𝑘
+𝑗 ,
+because the representation of 𝑝𝑘 𝑗 only contains group elements
+with known discrete logarithm to the base 𝑔. Particularly, the only
+group element with unknown discrete logarithm is ℎ, and due to
+the changes made in Game2 , we know that there is no ℎ component
+in the representation of any 𝑝𝑘 𝑗 .
+It follows that 𝑤 = 𝑁
+𝐷 , where 𝑁 ≔ 𝑔 [𝑅vid∗ ] + 𝑠𝑘 1 · 𝑝𝑘 1 [𝑅vid∗ ] +
+Í
+Í
+3
+𝑝𝑖𝑑 ∈ [𝑄 Prove ] 𝑎𝑝𝑖𝑑 · A𝑝𝑖𝑑 [𝑅vid∗ ] + 𝑗 ∈ [𝑛] 𝑠𝑘 𝑗 · (𝑐 vid∗ ,𝑗 + 𝑦 vid∗ ) −𝑧 vid∗ ,
+Í
+and 𝐷 ≔ 𝑦vid∗ − ℎ [𝑅vid∗ ] − 𝑝𝑖𝑑 ∈ [𝑄 Prove ] y𝑝𝑖𝑑 · B𝑝𝑖𝑑 [𝑅 ∗ ] . R4 can
+Í vid
+compute 𝑤 and win the dlog game if 𝑦vid∗ −ℎ [𝑅vid∗ ] − 𝑝𝑖𝑑 ∈ [𝑄 Prove ] y𝑝𝑖𝑑 ·
+
+Claim 5. Pr[BAD5,1 ] ≤ negl(𝜆).
+Proof. As BAD5,1 occurs, all the variables, except 𝑐 vid∗ ,1 , in Equation (16) of the session vid∗ get fixed by A and the prover before
+the value 𝑐 vid∗ ,1 is sampled uniformly at random by the verifier
+when A makes a Ver1 query. Consequently, satisfying Equation
+(16) is equivalent to guessing the value 𝑐 vid∗ ,1 , which occurs with
+□
+probability at most 𝑞1 .
+4
+This claim implies that 𝐴𝑑𝑣 AGame5 ≥ AdvGame
+− negl(𝜆), and
+A
+therefore, we assume that A wins Game5 , and that BADBAD5 ,1 does
+not occur. Consequently, every verifier session vid∗ must be linked
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Ioanna Karantaidou et al.
+
+to at least a prover session 𝑝𝑖𝑑, i.e., B𝑝𝑖𝑑 [𝑅 ∗ ] ≠ 0 and A does not
+vid
+make a Prove2 query for 𝑝𝑖𝑑 before it makes a Ver1 query for vid∗ .
+Game6 . This game is identical to Game5 , except that it aborts
+and outputs 0 if the event BAD5,2 occurs.
+Claim 6. Pr[BAD5,2 ] ≤ negl(𝜆).
+Proof. Assume there are 2 ≤ 𝑘 prover sessions {𝑝𝑖𝑑 1, . . . , 𝑝𝑖𝑑 𝑘 }
+such that B𝑝𝑖𝑑 𝑗
+≠ 0 for all 𝑗 ∈ [𝑘], and assume that the
+[𝑅vid∗ ]
+
+session 𝑝𝑖𝑑 𝑘 is the session for which A makes a Prove2 query last
+among the sessions 𝑝𝑖𝑑 𝑗 for 𝑗 ∈ [𝑘]. Per the case assumption,
+BAD5,1 does not occur; therefore, A makes a Prove2 query for 𝑝𝑖𝑑 𝑘
+after it has made Ver1 query for the session vid∗ .
+Equation (16) can be expressed as a polynomial
+∑︁
+
+𝑃 (X) ≔ −𝑝𝑘 1 [𝑅vid∗ ] −
+
+((y𝑝𝑖𝑑 𝑗 + ỹ𝑝𝑖𝑑 𝑗 ) 3 + c𝑝𝑖𝑑 𝑗 )·
+
+B𝑝𝑖𝑑 𝑗
+
+[𝑅vid∗ ]
+
+− ((X + ỹ𝑝𝑖𝑑 𝑘 ) 3 + c𝑝𝑖𝑑 𝑘 ) · A𝑝𝑖𝑑 𝑘 [𝑅
+
+[𝑅vid∗ ]
+
+· y𝑝𝑖𝑑 𝑗 + B𝑝𝑖𝑑 𝑘 [𝑅
+
+vid
+
+vid∗ ]
+
+−(
+
+∑︁
+𝑗 ∈ [𝑘 −1]
+
+· X + ℎ [𝑅vid∗ ] ) 3 − 𝑐 vid∗ ,1 .
+∗]
+
+(17)
+
+We distinguish two cases: The first case is that the polynomial
+𝑃 is non-zero. Since y𝑝𝑖𝑑 𝑘 is generated by the prover uniformly at
+random, then per the Schwartz-Zippel lemma, 𝑃 (y𝑝𝑖𝑑 𝑘 ) = 0 holds
+with probability at most 𝑞3 .
+The other case is that 𝑃 is a zero-polynomial. It follows that all
+the coefficients in 𝑃 are equal to 0 including the coefficients of X 2
+and X 3 . Thus, we have
+3 · ỹ𝑝𝑖𝑑 𝑘 · A𝑝𝑖𝑑 𝑘 [𝑅 ∗ ]
+vid
+∑︁
+2
+= 3 · B𝑝𝑖𝑑 𝑘 [𝑅 ∗ ] · (
+B𝑝𝑖𝑑 𝑗
+· y𝑝𝑖𝑑 𝑗 + ℎ [𝑅vid∗ ] ), (18)
+[𝑅vid∗ ]
+vid
+𝑗 ∈ [𝑘 −1]
+
+and
+−A𝑝𝑖𝑑 𝑘 [𝑅
+
+vid∗ ]
+
+= B𝑝𝑖𝑑 𝑘 [𝑅
+
+3
+vid∗ ]
+
+.
+
+𝑗 ∈ [𝑘 −1]
+
+[𝑅vid∗ ]
+
+This equation implies that the value ỹ𝑝𝑖𝑑 gets fixed by the time A
+makes a Ver1 query for the session vid∗ and cannot be influenced
+afterward. To see this, rearrange the equation as
+Í
+𝑗 ∈ [𝑘 −1] B𝑝𝑖𝑑 𝑗 [𝑅 ∗ ] · y𝑝𝑖𝑑 𝑗 + ℎ [𝑅vid∗ ]
+vid
+ỹ𝑝𝑖𝑑 𝑘 = −
+.
+(21)
+B𝑝𝑖𝑑 𝑘 [𝑅 ∗ ]
+vid
+Í
+We see that 𝑗 ∈ [𝑘 −1] B𝑝𝑖𝑑 𝑗
+, ℎ [𝑅vid∗ ] , and B𝑝𝑖𝑑 𝑘 [𝑅 ∗ ] are
+[𝑅vid∗ ]
+vid
+fixed by A when it makes the Ver1 query for session vid∗ , and y𝑝𝑖𝑑 𝑗
+
+gets fixed by the prover as a response to the Prove2 queries of the
+other prover sessions (recall that 𝑘 is the sessions with the last
+Prove2 query). Define the polynomial
+∑︁
+𝑃 ′ (X) ≔ ỹ𝑝𝑖𝑑 𝑘 · B𝑝𝑖𝑑 𝑘 [𝑅 ∗ ] − ℎ [𝑅vid∗ ] −
+B𝑝𝑖𝑑 𝑗
+vid
+
+·y𝑝𝑖𝑑 𝑗 − B𝑝𝑖𝑑 𝑘 −1 [𝑅
+
+𝑗 ∈ [𝑘 −2]
+vid
+
+· X.
+∗]
+
+Game7 . This game is identical to Game6 , except that it aborts
+and outputs 0 if the event BAD5,3 occurs.
+
+Proof. Assume there are successful verifier sessions vid∗ 1, . . . ,
+vid∗𝑘 for 2 ≤ 𝑘 ≤ ℓ + 1 and a prover session 𝑝𝑖𝑑 such that
+B𝑝𝑖𝑑 [𝑅 ∗ ] ≠ 0 for all 𝑗 ∈ [𝑘]. As BAD5,2 does not occur, it holds
+vid 𝑗
+
+that B𝑝𝑖𝑑 ′ [𝑅
+
+vid∗ 𝑗 ]
+
+= 0 for all 𝑗 ∈ [𝑘] and all 𝑝𝑖𝑑 ′ ≠ 𝑝𝑖𝑑, and since
+
+BAD5,1 does not occur, it follows that A makes Ver1 queries for all
+vid∗ 𝑗 before making a Prove2 query for the session 𝑝𝑖𝑑.
+Assume for the sake of contradiction that the equation
+∑︁
+−𝑝𝑘 1 [𝑅vid∗ ] −
+((y𝑝𝑖𝑑 + ỹ𝑝𝑖𝑑 ) 3 + c𝑝𝑖𝑑 ) · A𝑝𝑖𝑑 [𝑅 ∗ ] −
+vid
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+3
+
+∑︁
+©
+ª
+B𝑝𝑖𝑑 [𝑅 ∗ ] · y𝑝𝑖𝑑 + ℎ [𝑅vid∗ ] ® − 𝑐 vid∗ ,1 = 0.
+­
+vid
+«𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+¬
+holds for all vid∗ ∈ {vid∗ 1, . . . , vid∗𝑘 }. We construct the polynomial
+∑︁
+𝑃 (X) ≔ −𝑝𝑘 1 [𝑅vid∗ ] −
+((y𝑝𝑖𝑑 ′ + ỹ𝑝𝑖𝑑 ′ ) 3 + c𝑝𝑖𝑑 ′ )·
+𝑝𝑖𝑑 ′ ≠𝑝𝑖𝑑
+A𝑝𝑖𝑑 ′ [𝑅 ∗ ] − ((X + ỹ𝑝𝑖𝑑 ) 3 + c𝑝𝑖𝑑 ) · A𝑝𝑖𝑑 [𝑅 ∗ ]
+vid
+vid
+
+3
+− B𝑝𝑖𝑑 [𝑅 ∗ ] · X + ℎ [𝑅vid∗ ] − 𝑐 vid∗ ,1 .
+vid
+
+(19)
+
+We substitute Equation (19) in Equation (18) (Note that B𝑝𝑖𝑑 𝑘 [𝑅 ∗ ]
+vid
+≠ 0) and get
+∑︁
+−ỹ𝑝𝑖𝑑 𝑘 · B𝑝𝑖𝑑 𝑘 [𝑅 ∗ ] =
+B𝑝𝑖𝑑 𝑗
+· y𝑝𝑖𝑑 𝑗 + ℎ [𝑅vid∗ ] . (20)
+vid
+
+We assume in the following that A wins Game6 , because this
+6
+5
+claim implies that AdvGame
+≥ AdvGame
+− negl(𝜆).
+A
+A
+
+Claim 7. Pr[BAD5,3 ] ≤ negl(𝜆).
+
+𝑗 ∈ [𝑘 −1]
+
+A𝑝𝑖𝑑 𝑗
+
+Again, we distinguish two cases: If the polynomial 𝑃 ′ is non-zero,
+then 𝑃 ′ (y𝑝𝑖𝑑 𝑘 −1 ) evaluates to 0 with probability at most 𝑞1 , because
+y𝑝𝑖𝑑 𝑘 −1 gets sampled uniformly after the Prove2 query of the session
+𝑝𝑖𝑑 𝑘 −1 , and at this time all the values in 𝑃 ′ are fixed except X. The
+other case is that 𝑃 ′ is the zero polynomial. It follows that the
+coefficient of X is zero, i.e., B𝑝𝑖𝑑 𝑘 −1 [𝑅 ∗ ] = 0, a contradiction.
+vid
+Therefore, we assume that this case does not occur, and assume
+in the following that each verifier session vid∗ is linked to exactly
+one prover session 𝑝𝑖𝑑.
+□
+
+(22)
+
+We distinguish two cases: if 𝑃 is a non-zero polynomial,𝑃 (y𝑝𝑖𝑑 ) =
+0 occurs with probability at most 𝑞3 for a single verifier session
+vid∗ by the Schwartz-Zippel lemma, because y𝑝𝑖𝑑 gets sampled
+uniformly after all the coefficients in 𝑃 get fixed. Since vid∗ ∈
+{vid∗ 1, . . . , vid∗𝑘 }, the probability that this event holds for at least
+one of the verifier sessions is 3·𝑘
+𝑞 . The other case is that 𝑃 is the
+zero polynomial. This implies that the equations
+−A𝑝𝑖𝑑 [𝑅
+
+vid∗ ]
+
+= B𝑝𝑖𝑑 [𝑅
+
+3
+vid∗ ]
+
+(23)
+
+,
+
+and
+−𝑝𝑘 1 [𝑅vid∗ ] − (
+
+∑︁
+′
+
+((y𝑝𝑖𝑑 ′ + ỹ𝑝𝑖𝑑 ′ ) 3 + c𝑝𝑖𝑑 ′ ) · A𝑝𝑖𝑑 ′ [𝑅
+
+𝑝𝑖𝑑 ≠𝑝𝑖𝑑
+3
++ c𝑝𝑖𝑑 ) · A𝑝𝑖𝑑 [𝑅
+= (y𝑝𝑖𝑑
+
+[𝑅vid∗ ]
+
+vid∗ ]
+
+− ℎ [𝑅vid∗ ] 3 + 𝑐 vid∗ ,1
+
+vid∗ ]
+
+(24)
+
+hold for all vid∗ ∈ {vid∗ 1, . . . , vid∗𝑘 }. Equation (23) implies that
+A𝑝𝑖𝑑 [𝑅 ∗ ] ≠ 0 because per the case assumption B𝑝𝑖𝑑 [𝑅 ∗ ] ≠ 0.
+vid
+
+vid
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Additionally, it follows from Equation (24) that
+∑︁
+1
+c𝑝𝑖𝑑 =
+· (−𝑝𝑘 1 [𝑅vid∗ ] − (
+((y𝑝𝑖𝑑 ′ + ỹ𝑝𝑖𝑑 ′ ) 3 +
+A𝑝𝑖𝑑 [𝑅 ∗ ]
+′
+𝑝𝑖𝑑 ≠𝑝𝑖𝑑
+
+vid
+
+c𝑝𝑖𝑑 ′ ) · A𝑝𝑖𝑑 ′ [𝑅
+
+vid
+
+3
+) − y𝑝𝑖𝑑
+· A𝑝𝑖𝑑 [𝑅
+∗]
+
+𝑐 vid∗ ,1 = HVer (𝐴vid∗ , 𝐵 vid∗ ) = c𝑝𝑖𝑑 · A𝑝𝑖𝑑 [𝑅 ∗ ] − (−𝑝𝑘 1 [𝑅vid∗ ]
+vid
+∑︁
+−(
+((y𝑝𝑖𝑑 ′ + ỹ𝑝𝑖𝑑 ′ ) 3 + c𝑝𝑖𝑑 ′ ) · A𝑝𝑖𝑑 ′ [𝑅 ∗ ] )
+
+𝑘 ∈ [𝑄 Prove ]
+
+3
+
+
+− B𝑝𝑖𝑑 𝑖 [𝑅
+
+3
+−y𝑝𝑖𝑑
+· A𝑝𝑖𝑑 [𝑅
+
+vid∗ ]
+
++ ℎ [𝑅vid∗ ] 3 ).
+
+(26)
+
+HROS (A𝑝𝑖𝑑 [𝑅 ∗ ] , 𝑎𝑢𝑥 vid∗ ) = HVer (𝐴vid∗ , 𝐵 vid∗ ) + (𝑝𝑘 1 [𝑅vid∗ ]
+∑︁vid
+−(
+((y𝑝𝑖𝑑 ′ + ỹ𝑝𝑖𝑑 ′ ) 3 + c𝑝𝑖𝑑 ′ ) · A𝑝𝑖𝑑 ′ [𝑅 ∗ ] )
+vid
+
+𝑝𝑖𝑑 ′ ≠𝑝𝑖𝑑
+
+vid∗ ]
+
++ ℎ [𝑅vid∗ ] 3 ),
+
+(27)
+
+1
+
+Let 𝜅 ≤ 𝑄 Prove be the last index satisfying A𝑝𝑖𝑑 𝜅 [𝑅
+∑︁
+
+−𝑝𝑘 1 [𝑅vid∗ ] −
+
+vid∗ 𝑖 ]
+
+(30)
+≠ 0. It
+
+((y𝑝𝑖𝑑 𝑘 + ỹ𝑝𝑖𝑑 𝑘 ) 3 + c𝑝𝑖𝑑 𝑘 )·
+
+𝑖
+
+𝑘 ∈ [𝜅 −1]
+
+A𝑝𝑖𝑑 𝑘 [𝑅 ∗ ] − ((y𝑝𝑖𝑑 𝜅 + ỹ𝑝𝑖𝑑 𝜅 ) 3 + c𝑝𝑖𝑑 𝜅 ) · A𝑝𝑖𝑑 𝜅 [𝑅 ∗ ]
+vid 𝑖
+vid 𝑖
+
+3
+− B𝑝𝑖𝑑 𝑖 [𝑅 ∗ ] · y𝑝𝑖𝑑 𝑖 + ℎ [𝑅vid∗ ] − 𝑐 vid∗ 𝑖 ,1 = 0.
+(31)
+vid 𝑖
+
+𝑖
+
+We show that 𝜅 ≤ 𝑖 holds, i.e., for any successful verifier session
+vid∗𝑖 , it holds that A𝑝𝑖𝑑 𝑗
+= 0 for all 𝑗 > 𝑖. Assume for the
+sake of contradiction that 𝜅 > 𝑖, and define the polynomial
+∑︁
+
+𝑃 (X) = −𝑝𝑘 1 [𝑅vid∗ ] −
+𝑖
+
+((y𝑝𝑖𝑑 𝑘 + ỹ𝑝𝑖𝑑 𝑘 ) 3 + c𝑝𝑖𝑑 𝑘 )·
+
+𝑘 ∈ [𝜅 −1]
+
+A𝑝𝑖𝑑 𝑘 [𝑅 ∗ ] − ((X + ỹ𝑝𝑖𝑑 𝜅 ) 3 + c𝑝𝑖𝑑 𝜅 ) · A𝑝𝑖𝑑 𝜅 [𝑅 ∗ ]
+vid 𝑖
+vid 𝑖
+3
+
+− B𝑝𝑖𝑑 𝑖 [𝑅 ∗ ] · y𝑝𝑖𝑑 𝑖 + ℎ [𝑅vid∗ ] − 𝑐 vid∗ 𝑖 ,1 .
+vid 𝑖
+
+where 𝑎𝑢𝑥 vid∗
+=
+(𝑔 [𝑅vid∗ ] , ℎ [𝑅vid∗ ] , 𝑝𝑘 1 [𝑅vid∗ ] , (A𝑝𝑖𝑑 [𝑅 ∗ ] ,
+vid
+B𝑝𝑖𝑑 [𝑅 ∗ ] )𝑝𝑖𝑑 ∈ [𝑄 Prove ] ).
+vid
+Thus, for arbitrary vid∗𝑖 , vid∗ 𝑗 for 𝑖, 𝑗 ∈ [𝑘] with 𝑖 ≠ 𝑗,
+HROS (A𝑝𝑖𝑑 [𝑅
+
+− 𝑐 vid∗ 𝑖 ,1 = 0.
+
+𝑖
+
+[𝑅vid∗ 𝑖 ]
+
+Let HROS be another hash function (modeled as a random oracle),
+such that
+
+3
+−y𝑝𝑖𝑑
+· A𝑝𝑖𝑑 [𝑅
+
+· y𝑝𝑖𝑑 𝑖 + ℎ [𝑅vid∗ ]
+
+vid∗ 𝑖 ]
+
+follows that
+
+vid
+
+𝑝𝑖𝑑 ′ ≠𝑝𝑖𝑑
+
+vid 𝑖
+
+𝑖
+
++ ℎ [𝑅vid∗ ] 3 − 𝑐 vid∗ ,1 ).
+vid∗ ]
+(25)
+
+Recall that the verifier samples 𝑐 vid∗ ,1 uniformly at random. We
+construct a hash function (treated as a random oracle) HVer as
+follows: Given input 𝜉 = (𝐴, 𝐵) for 𝐴, 𝐵 ∈ G, it returns TVer [𝜉] if
+TVer [𝜉] ≠ ⊥. Otherwise, it makes a Ver1 query with input 𝐴, 𝐵 and
+receives 𝑐 vid∗ . It stores TVer [𝜉] = 𝑐 vid∗ , and returns 𝑐 vid∗ .
+It follows from Equation (25) that
+
+HROS (A𝑝𝑖𝑑 [𝑅
+
+the 𝑖-𝑡ℎ successful verifier session. Assume Equation (16) holds for
+all successful verifier sessions vid∗ . It follows that
+∑︁
+−𝑝𝑘 1 [𝑅vid∗ ] −
+((y𝑝𝑖𝑑 𝑘 + ỹ𝑝𝑖𝑑 𝑘 ) 3 + c𝑝𝑖𝑑 𝑘 ) · A𝑝𝑖𝑑 𝑘 [𝑅 ∗ ]
+
+vid∗ 𝑖 ]
+
+, 𝑎𝑢𝑥 vid∗ 𝑖 ) = A𝑝𝑖𝑑 [𝑅
+
+vid∗ 𝑖 ]
+
+vid∗ 𝑗 ]
+
+, 𝑎𝑢𝑥 vid∗ 𝑗 ) = A𝑝𝑖𝑑 [𝑅
+
+vid∗ 𝑗 ]
+
+· c𝑝𝑖𝑑 ,
+
+(28)
+
+· c𝑝𝑖𝑑 .
+
+(29)
+
+This is the 𝑅𝑂𝑆 problem with ℓ = 1; therefore, the probability
+(𝐻𝑞 ) +1 (𝐻2𝑞 ) +1
+that the event (29) occurs is at most ℓ +1𝑞
+= 𝑞 , where 𝐻𝑞 is
+the number of HROS queries A makes.
+□
+7
+6
+Per this claim, we have AdvGame
+≥ AdvGame
+− negl(𝜆); thereA
+A
+fore, we assume A wins Game7 .
+
+If Equation (31) holds, then 𝑃 (y𝑝𝑖𝑑 𝜅 ) = 0. We distinguish two
+cases: The first case is that 𝑃 is non-zero. This case occurs with
+probability at most 𝑞3 per the Schwartz-Zippel lemma, because
+y𝑝𝑖𝑑 𝜅 is uniformly random, and it is sampled after all the values in
+𝑃 are fixed. The other case is that 𝑃 is the zero-polynomial. This
+case cannot occur, because it implies that A𝑝𝑖𝑑 𝜅 [𝑅 ∗ ] = 0 since
+vid 𝑖
+
+A𝑝𝑖𝑑 𝜅 [𝑅
+
+is the coefficient of X 3 , a contradiction.
+∗ ]
+
+vid 𝑖
+
+Thus, we have that 𝜅 ≤ 𝑖, i.e., A𝑝𝑖𝑑 𝑗
+
+[𝑅vid∗ 𝑖 ]
+
+= 0 for all 𝑗 > 𝑖.
+
+Consequently, Equation (31) is equivalent to
+−𝑝𝑘 1 [𝑅vid∗ ] −
+
+∑︁
+
+((y𝑝𝑖𝑑 𝑘 + ỹ𝑝𝑖𝑑 𝑘 ) 3 + c𝑝𝑖𝑑 𝑘 ) · A𝑝𝑖𝑑 𝑘 [𝑅
+
+𝑖
+
+𝑘 ∈ [𝑖 −1]
+
+Game8 . This game is identical to Game7 , except that it aborts
+and outputs 0 if the event BAD5,4 occurs.
+Claim 8. Pr[BAD5,4 ] ≤ negl(𝜆).
+
+vid∗ 𝑖 ]
+
+−((y𝑝𝑖𝑑 𝑖 + ỹ𝑝𝑖𝑑 𝑖 ) 3 + c𝑝𝑖𝑑 𝑖 ) · A𝑝𝑖𝑑 𝑖 [𝑅 ∗ ]
+vid 𝑖
+
+3
+− B𝑝𝑖𝑑 𝑖 [𝑅 ∗ ] · y𝑝𝑖𝑑 𝑖 + ℎ [𝑅vid∗ ] − 𝑐 vid∗ 𝑖 ,1 = 0.
+vid 𝑖
+
+Proof. As BAD5,4 occurs, there exists a single prover session
+𝑝𝑖𝑑 𝑖 per verifier session vid∗𝑖 , such that B𝑝𝑖𝑑 𝑖 [𝑅 ∗ ] ≠ 0 and the
+
+(32)
+
+𝑖
+
+(33)
+
+𝑖
+
+Define the polynomial
+
+vid 𝑖
+
+Prove2 query for 𝑝𝑖𝑑 𝑖 was made after the Ver1 query for vid∗𝑖 . In
+the following, we say that the sessions 𝑝𝑖𝑑 𝑖 and vid∗𝑖 are linked.
+This implicitly assigns the verifier sessions the same order as the
+chronological order among the prover sessions they are linked to.
+That is, without loss of generality we assign successful verifier
+session index 𝑖 iff it is linked to the prover session for which the
+𝑖th query to Prove2 query was made.
+We show in the following that this case cannot occur if the
+adversary makes at most ℓ Prove3 queries. Let vid∗𝑖 ∈ success be
+
+𝑃 ′ (X) = −𝑝𝑘 1 [𝑅vid∗ ] −
+
+∑︁
+
+𝑖
+
+((y𝑝𝑖𝑑 𝑘 + ỹ𝑝𝑖𝑑 𝑘 ) 3 + c𝑝𝑖𝑑 𝑘 )·
+
+𝑘 ∈ [𝑖 −1]
+
+A𝑝𝑖𝑑 𝑘 [𝑅 ∗ ] − ((X + ỹ𝑝𝑖𝑑 𝑖 ) 3 + c𝑝𝑖𝑑 𝑖 ) · A𝑝𝑖𝑑 𝑖 [𝑅 ∗ ]
+vid 𝑖
+vid 𝑖
+
+3
+− B𝑝𝑖𝑑 𝑖 [𝑅 ∗ ] · X + ℎ [𝑅vid∗ ] − 𝑐 vid∗ 𝑖 ,1 .
+vid 𝑖
+
+(34)
+
+𝑖
+
+Again, we distinguish two cases: If 𝑃 ′ is a non-zero polynomial,
+𝑃 ′ (y𝑝𝑖𝑑 𝑖 ) occurs with probability at most 𝑞3 per the Schwartz-Zippel
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Ioanna Karantaidou et al.
+
+lemma since y𝑝𝑖𝑑 𝑖 is sampled uniformly at random after all values
+in 𝑃 ′ get fixed. If 𝑃 ′ is the zero-polynomial, it holds that
+A𝑝𝑖𝑑 𝑖 [𝑅
+
+vid∗ 𝑖 ]
+
+which implies that, if B𝑝𝑖𝑑 𝑖 [𝑅
+
+= B𝑝𝑖𝑑 𝑖 [𝑅
+
+vid∗ 𝑖 ]
+
+3
+vid∗ 𝑖 ]
+
+(35)
+
+,
+
+≠ 0, then A𝑝𝑖𝑑 𝑖 [𝑅
+
+vid∗ 𝑖 ]
+
+≠ 0. How-
+
+ever, there are ℓ +1 unique successful verifier sessions vid∗𝑖 and ℓ +1
+unique prover sessions 𝑝𝑖𝑑 𝑖 for 𝑖 ∈ [ℓ + 1] with B𝑝𝑖𝑑 𝑖 [𝑅 ∗ ] ≠ 0 (as
+
+(y
+
+𝑔z𝑝𝑖𝑑 · 𝑝𝑘 1 𝑝𝑖𝑑
+
++ỹ𝑝𝑖𝑑 ) 3 +c𝑝𝑖𝑑
+
+𝑝𝑘 1 [𝑅
+
+𝑔𝑔 [𝑅𝑣𝑖𝑑 ] · ℎℎ [𝑅𝑣𝑖𝑑 ] · 𝑝𝑘 1
+
+≠ 0 for
+∗ ]
+
+vid 𝑖
+
+all 𝑖 ∈ [ℓ + 1]. Per Game3 , A must make a Prove3 query for all 𝑝𝑖𝑑 𝑖 .
+However, this is a contradiction, because A must make ℓ + 1 Prove3
+queries, a query for each 𝑝𝑖𝑑 𝑖 for 𝑖 ∈ [ℓ + 1], while it is allowed to
+make at most ℓ Prove3 queries.
+□
+8
+7
+Per this claim, we have AdvGame
+≥ AdvGame
+− negl(𝜆), and
+A
+A
+since A wins Game7 , it must win Game8 , as well. Consequently, it
+8
+holds that Advℓ-OMMIM
+≤ AdvGame
++ negl(𝜆). However, winning
+A,mID
+A
+Game8 implies that BAD5,1 , BAD5,2 , BAD5,3 , BAD5,4 do not occur,
+
+and since BAD5,1 ∧ BAD5,2 ∧ BAD5,3 ∧ BAD5,4 = BAD5 , this means
+BAD5 does not occur; therefore, we assume in the following that
+there exists a successful verifier session vid∗ , for which
+∑︁
+−𝑝𝑘 1 [𝑅vid∗ ] −
+((y𝑝𝑖𝑑 + ỹ𝑝𝑖𝑑 ) 3 + c𝑝𝑖𝑑 ) · A𝑝𝑖𝑑 [𝑅 ∗ ] −
+vid
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+3
+
+∑︁
+©
+ª
+B𝑝𝑖𝑑 [𝑅 ∗ ] · y𝑝𝑖𝑑 + ℎ [𝑅vid∗ ] ® − 𝑐 vid∗ ,1 ≠ 0.
+­
+vid
+«𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+¬
+
+(36)
+
+Reducing Game8 to dlog. We construct a reduction R4 that, given
+an adversary A that wins Game8 , wins the dlog game. Given a discrete logarithm challenge 𝑈 , R4 behaves as follows. First, it chooses
+a public parameter pp = (G, 𝑞, 𝑔, ℎ) with known 𝑤 = dlog𝑔ℎ, sets
+𝑝𝑘 1 = 𝑈 , and runs A with input 𝑝𝑘 1 (and access to pp). During the
+execution of A, R4 simulates the verifier’s and the honest prover’s
+oracles. It simulates the verifier’s oracles Ver1 ,Ver2 , and Ver3 exactly
+as described by the protocol mID. For the simulation of the prover’s
+oracles, it defines 𝑝𝑖𝑑 ≔ 0 and simulates the oracles as follows:
+• Prove1 (): increment 𝑝𝑖𝑑, sample z𝑝𝑖𝑑 , 𝑢𝑝𝑖𝑑,1, 𝑢𝑝𝑖𝑑,2 ← Z𝑞 ,
+
+𝑣𝑖𝑑 ]
+
+·
+
+Ö
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+
+
+A
+(y +ỹ ) 3 +c𝑝𝑖𝑑 𝑝𝑖𝑑 [𝑅𝑣𝑖𝑑 ]
+y ·B
+𝑔z𝑝𝑖𝑑 · 𝑝𝑘 1 𝑝𝑖𝑑 𝑝𝑖𝑑
+· ℎ 𝑝𝑖𝑑 𝑝𝑖𝑑 [𝑅𝑣𝑖𝑑 ]
+
+vid 𝑖
+
+Event BAD5,4 occurs). Thus, it must hold that A𝑝𝑖𝑑 𝑖 [𝑅
+
+in Equation (9), which yields
+
+Ö
+
+·
+
+3
+𝑐 𝑣𝑖𝑑,𝑗 +𝑦𝑣𝑖𝑑
+
+𝑝𝑘 𝑗
+
+= 𝑔𝑧 𝑣𝑖𝑑 · ℎ 𝑦𝑣𝑖𝑑 .
+
+(37)
+
+𝑗 ∈ [𝑛]
+
+Taking the discrete logarithm of both sides of this equation gives
+𝑔 [𝑅𝑣𝑖𝑑 ] + 𝑤 · ℎ [𝑅𝑣𝑖𝑑 ] + 𝑠𝑘 1 · 𝑝𝑘 1 [𝑅𝑣𝑖𝑑 ] +
+
+∑︁
+
+(z𝑝𝑖𝑑 + 𝑠𝑘 1 ·
+
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+
+((y𝑝𝑖𝑑 + ỹ𝑝𝑖𝑑 ) 3 + c𝑝𝑖𝑑 )) · A𝑝𝑖𝑑 [𝑅 ] + 𝑤 · y𝑝𝑖𝑑 · B𝑝𝑖𝑑 [𝑅 ]
+𝑣𝑖𝑑
+𝑣𝑖𝑑
+∑︁
+3
++
+𝑠𝑘 𝑗 · (𝑐 𝑣𝑖𝑑,𝑗 + 𝑦 𝑣𝑖𝑑
+) = 𝑧 𝑣𝑖𝑑 + 𝑤 · 𝑦 𝑣𝑖𝑑 .
+(38)
+𝑗 ∈ [𝑛]
+
+Note that R4 can compute 𝑠𝑘 𝑗 for all 1 < 𝑗 ≤ 𝑛 such that
+𝑝𝑘 𝑗 = 𝑔𝑠𝑘 𝑗 , because the representation of 𝑝𝑘 𝑗 only contains group
+elements with known discrete logarithm to the base 𝑔. More specifically, the only group element with unknown discrete logarithm
+is 𝑝𝑘 1 , and due to the changes made in Game2 , we know that
+there is no 𝑝𝑘 1 component in the representation of any 𝑝𝑘 𝑗 . Additionally, from Game8 , we know that there exists a successful verifier session vid∗ satisfying Equation (36). It follows that 𝑠𝑘 1 = 𝑁
+𝐷,
+Í
+where 𝑁 ≔ 𝑔 [𝑅vid∗ ] + 𝑤 · (ℎ [𝑅vid∗ ] − 𝑦vid∗ ) + 𝑝𝑖𝑑 ∈ [𝑄 Prove ] z𝑝𝑖𝑑 ·
+Í
+3 ) −
+A𝑝𝑖𝑑 [𝑅 ∗ ] + 𝑤 · y𝑝𝑖𝑑 · B𝑝𝑖𝑑 [𝑅 ∗ ] + 𝑛𝑗=2 𝑠𝑘 𝑗 · (𝑐 vid∗ ,𝑗 + 𝑦vid
+∗
+vid
+vid
+Í
+3
+𝑧 vid∗ , 𝐷 ≔ −𝑝𝑘 1 [𝑅vid∗ ] − 𝑝𝑖𝑑 ∈ [𝑄 Prove ] ((y𝑝𝑖𝑑 + ỹ𝑝𝑖𝑑 ) + c𝑝𝑖𝑑 ) ·
+3 . Per Game , we have 𝑦 ∗ = Í
+A𝑝𝑖𝑑 [𝑅 ∗ ] −𝑐 vid∗ ,1 −𝑦vid
+4
+∗
+vid
+𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+vid
+Í
+B𝑝𝑖𝑑 [𝑅 ∗ ] · y𝑝𝑖𝑑 + ℎ [𝑅vid∗ ] . By substituting 𝑦vid∗ for 𝑝𝑖𝑑 ∈ [𝑄 Prove ]
+vid
+B𝑝𝑖𝑑 [𝑅 ∗ ] · y𝑝𝑖𝑑 + ℎ [𝑅vid∗ ] in Equation 36, we obtain the equation
+vid
+𝐷 ≠ 0, and thus, R4 can compute 𝑠𝑘 1 and win Game dlog from
+session vid∗ .
+□
+
+−𝑢
+
+compute and return A𝑝𝑖𝑑 ≔ 𝑔z𝑝𝑖𝑑 · 𝑝𝑘 1 𝑝𝑖𝑑,1 , B𝑝𝑖𝑑 ≔ 𝑔𝑢𝑝𝑖𝑑,2 .
+• Prove2 (𝑝𝑖𝑑, c𝑝𝑖𝑑 , {𝐵𝑘 }𝑘 ∈ [𝑛] ): First, convert the algebraic re
+presentations of 𝐵𝑘 for all 𝑘 ∈ [𝑛] to the basis (𝑔, ℎ). This
+is possible because 𝑝𝑘 1 is the only group element with an
+unknown discrete logarithm and due to the changes from
+Game1 we know that 𝑝𝑘 1 [𝐵𝑘 ] = 0 for all 𝐵𝑘 . Let 𝑦𝑘 be the
+Í
+respective ℎ component. Define ỹ𝑝𝑖𝑑 ≔ 𝑛𝑘=2 𝑦𝑘 , compute
+1
+
+and return y𝑝𝑖𝑑 ≔ (𝑢𝑝𝑖𝑑,1 − c𝑝𝑖𝑑 ) 3 − ỹ𝑝𝑖𝑑 , and b𝑝𝑖𝑑 ≔
+𝑢𝑝𝑖𝑑,2 − y𝑝𝑖𝑑 · 𝑤.
+• Prove3 (pid, {𝑏𝑘 , 𝑦𝑘 }𝑘 ∈ [𝑛] ): abort and return 0 if there is 𝑘 ∈
+[𝑛] with 𝑔𝑏𝑘 · ℎ 𝑦𝑘 ≠ 𝐵𝑘 . Return z𝑝𝑖𝑑 .
+When A closes ℓ + 1 verifier sessions successfully, there are
+ℓ + 1 successful verifier sessions 𝑣𝑖𝑑 satisfying Equation (7). The
+algebraic coefficients of each 𝑅𝑣𝑖𝑑 submitted by A alongside Ver1
+queries of session 𝑣𝑖𝑑 satisfy Equation (9). Using the internal state
+of the honest prover (here we rely on the fact that A makes a
+Prove3 query due to the changes in Game3 ), we substitute A𝑝𝑖𝑑 =
+
+E Proofs for BM_SB
+E.1 Blindness
+Proof. Let A be an adversary playing Game mBlind against
+BM_SB. Let the transcripts of the two executions be 𝑇0 ≔ {𝑇0,1, . . . ,
+𝑇0,𝑛 } and 𝑇1 ≔ {𝑇1,1, . . . ,𝑇1,𝑛 }, where 𝑇𝑖,𝑗 = (𝐴𝑖,𝑗 , 𝐵𝑖,𝑗 , 𝑐𝑖,𝑗 , {𝑐𝑜𝑚𝑖,𝑘
+}𝑘 ∈ [𝑛] , 𝑦𝑖,𝑗 , 𝑏𝑖,𝑗 , {𝑏𝑖,𝑘 , 𝑦𝑖,𝑘 }𝑘 ∈ [𝑛] , 𝑧𝑖,𝑗 ) for 𝑖 ∈ {0, 1} and 𝑗 ∈ [𝑛],
+and let (𝑚 0, 𝜎0 = (𝑅 0, 𝑦 0, 𝑧 0 )) and (𝑚 1, 𝜎1 = (𝑅 1, 𝑦 1, 𝑧 1 )) be the
+message-signature pairs. Define 𝑉𝑖,𝑘 (A) ≔ (𝑇𝑖 , 𝑚𝑘 , 𝜎𝑘 ) for 𝑖, 𝑘 ∈
+{0, 1}.
+First, we show that, for all 𝑖, 𝑘 ∈ {0, 1}, 𝑉𝑖,𝑘 (A) determines a
+valid user state ust ≔ (𝑟𝑖,𝑘 , 𝛼𝑖,𝑘 , 𝛽𝑖,𝑘,1, . . . , 𝛽𝑖,𝑘,𝑛 ). 10 We construct
+
+10 Note that the user state is determined via the tuple ust because all other values on
+
+the user side are fixed (given the transcripts and the message-signature pair).
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+a user state ust𝑖,𝑘 by defining the blinding factors
+𝑦
+𝛼𝑖,𝑘 = Í 𝑘
+,
+𝑗 ∈ [𝑛] 𝑦𝑖,𝑗
+∑︁
+∑︁
+3
+𝑟𝑖,𝑘 = 𝑧𝑘 − 𝛼𝑖,𝑘
+·
+𝑧𝑖,𝑗 − 𝛼𝑖,𝑘 ·
+𝑏𝑖,𝑗 ,
+𝑗 ∈ [𝑛]
+
+(39)
+
+(41)
+
+Next, we show that these values are uniformly distributed in
+Z𝑞 (before A gets access to 𝑚𝑘 , 𝜎𝑘 ). The uniformity of 𝛼𝑖,𝑘 follows
+from the uniformity of 𝑦𝑘 , which is computed by the experiment as
+Í
+𝑦𝑘 = 𝛼𝑘 · 𝑗 ∈ [𝑛] 𝑦𝑘,𝑗 , where 𝛼𝑘 is the real blinding factor used by
+the experiment in the 𝑘-𝑡ℎ user session. Similarly, the uniformity
+of 𝑟𝑖,𝑘 follows from the uniformity of 𝑧𝑘 , which is computed by
+the experiment as 𝑧𝑘 = 𝑟𝑘 + 𝛼𝑘3 · 𝑧𝑘 + 𝛼𝑘 · 𝑏𝑘 , and 𝑟𝑘 is chosen
+uniformly at random. Finally, 𝛽𝑖,𝑘,𝑗 is uniformly distributed as long
+as A does not query Hsig on (𝐾®𝑘 , 𝑝𝑘 𝑘,𝑗 , 𝑚𝑘 , 𝑅𝑘 ). Since 𝑅𝑘 = 𝑔𝑟𝑘 ·
+Í
+𝛼𝑘3 ·𝛽𝑘,𝑗
+𝛼3
+· 𝐴 𝑖,𝑘 · 𝐵𝛼𝑘 is computed by the experiment, and thus,
+𝑗 𝑝𝑘 𝑗
+it is uniformly random due to the uniformity of the real blinding
+𝑄
+factor 𝑟𝑘 , the probability that A queries Hsig on 𝑅𝑘 is at most 𝑞𝐻 ,
+where 𝑄 𝐻 is the number of hash queries A makes to Hsig .
+Finally, we show that such a user state ust defines a valid signature (𝑅𝑘 , 𝑦𝑘 , 𝑧𝑘 ) and hashes 𝑐 𝑘,1, . . . , 𝑐 𝑘,𝑛 such that
+Ö
+𝑐 +𝑦 3
+𝑅𝑘 ·
+𝑝𝑘 𝑗 𝑘,𝑗 𝑘 = 𝑔𝑧𝑘 · ℎ 𝑦𝑘 ,
+𝑗 ∈ [𝑛]
+
+for all 𝑖, 𝑘 ∈ {0, 1}. We assume A closes both signing sessions
+successfully, otherwise, the game outputs (⊥, ⊥), and in this case,
+A’s advantage is in winning the game is 0. This implies that both
+transcripts 𝑇1, and 𝑇2 are valid.
+Since the 𝑘-𝑡ℎ user session outputs a valid signature (𝑅𝑘 , 𝑦𝑘 , 𝑧𝑘 )
+and hashes 𝑐𝑘,𝑗 for all 𝑗 ∈ [𝑛], it holds that
+Ö
+
+𝑐
+
+𝑝𝑘 𝑗 𝑘,𝑗
+
++𝑦𝑘3
+
+= 𝑔𝑧𝑘 · ℎ 𝑦𝑘 ,
+
+𝑗 ∈ [𝑛]
+
+Ö
+
+−𝑐
+
+𝑝𝑘 𝑗 𝑘,𝑗
+
+−𝑦𝑘3
+
+.
+
+𝑗 ∈ [𝑛]
+
+Substituting Equations (39)–(41) into this equation yields
++𝛼 3 ·
+
+Í
+
+𝑧 +𝛼
+
+·
+
+Í
+
+Í
+
+𝑅𝑘 = 𝑔 𝑖,𝑘 𝑖,𝑘 𝑗 ∈ [𝑛] 𝑖,𝑗 𝑖,𝑘 𝑗 ∈ [𝑛] 𝑖,𝑗 · ℎ𝛼𝑖,𝑘 · 𝑗 ∈ [𝑛] 𝑦𝑖,𝑗
+3 −𝛼 3 · ( Í
+3
+Ö
+− (𝑐𝑖,𝑗 −𝛽𝑖,𝑘,𝑗 ) ·𝛼𝑖,𝑘
+𝑗 ∈ [𝑛] 𝑦𝑖,𝑗 )
+𝑖,𝑘
+·
+𝑝𝑘 𝑗
+.
+𝑟
+
+𝑏
+
+𝑗 ∈ [𝑛]
+
+We rearrange the equation as
+𝛼3 ·
+
+𝑅𝑘 = 𝑔𝑟𝑖,𝑘 · 𝑔 𝑖,𝑘
+𝑔𝛼𝑖,𝑘 ·
+
+Í
+
+Í
+
+𝑗 ∈ [𝑛] 𝑧𝑖,𝑗
+
+𝑗 ∈ [𝑛] 𝑏𝑖,𝑗
+
+·
+
+· ℎ𝛼𝑖,𝑘 ·
+
+Ö
+
+𝑗 ∈ [𝑛]
+Í
+
+𝛼 3 · (−𝑐𝑖,𝑗 − (
+
+Í
+
+𝑝𝑘 𝑗 𝑖,𝑘
+
+𝑗 ∈ [𝑛] 𝑦𝑖,𝑗
+
+·
+
+Ö
+
+𝛼
+
+𝑝𝑘 𝑗 𝑖,𝑘
+
+𝑗 ∈ [𝑛] 𝑦𝑖,𝑗 )
+
+3
+𝛼3
+𝛽𝑖,𝑗,𝑘 ·𝛼𝑖,𝑘
+Î
+𝛼
+It holds that (𝑅𝑘 , 𝑦𝑘 , 𝑧𝑘 ) = (𝑔𝑟𝑖,𝑘 ·𝐴𝑖 𝑖,𝑘 ·𝐵𝑖 𝑖,𝑘 · 𝑗 ∈ [𝑛] 𝑝𝑘 𝑗
+,
+Í
+Í
+Í
+3
+𝛼𝑖,𝑘 · 𝑗 ∈ [𝑛] 𝑦𝑖,𝑗 , 𝑟𝑖,𝑘 + 𝛼𝑖,𝑘 · 𝑗 ∈ [𝑛] 𝑧𝑖,𝑗 + 𝛼𝑖,𝑘 · 𝑗 ∈ [𝑛] 𝑏𝑖,𝑗 ), and
+3
+𝛼3
+𝛽𝑖,𝑗,𝑘 ·𝛼𝑖,𝑘
+Î
+𝛼
+𝑐 𝑘,𝑗 = Hsig (𝐾®𝑘 , 𝑝𝑘 𝑘,𝑗 , 𝑔𝑟𝑖,𝑘 · 𝐴𝑖 𝑖,𝑘 · 𝐵𝑖 𝑖,𝑘 · 𝑗 ∈ [𝑛] 𝑝𝑘 𝑗
+, 𝑚𝑘 ),
+which concludes the claim.
+□
+
+E.2
+
+One-More Unforgeability
+
+We now give the proof of Theorem 10.
+Proof outline. We prove one-more unforgeability following prior
+work [28, 32]. BM_SB is built from a secure multi-ID scheme mID.
+It remains to show that the OMMIM security of mID implies the
+OMUF security of BM_SB. To this end, we provide a reduction R5
+that exploits any algebraic forger A winning Game OMUF against
+our BM_SB scheme to win Game OMMIM against mID. However,
+for R5 to function properly, it requires a few conditions to hold;
+therefore, we first prove that these restrictions indeed hold. In
+particular, we start by showing that A must make (at least) an Hsig query for each valid signature it outputs. As A is algebraic, it must
+submit a representation for each group element in its queries to Hsig .
+This allows R5 to learn the representation for each group element
+𝑅 that occurs in the forgeries output by A. We then show that a
+specific relation must hold between the forgeries A outputs and the
+representation of 𝑅 that A submits in the corresponding query to
+Hsig . Finally, we provide the reduction R5 that runs Game OMMIM
+against mID and uses its challenger’s prover and verifier oracles
+to simulate the signers and the random oracle Hsig , respectively,
+for A. When A terminates and outputs ℓ + 1 valid signatures, R5
+crafts responses to close the verifier sessions using those signatures,
+which allows it to win the game OMMIM.
+Proof. Since we provide proofs in the AGM, we assume that
+all adversaries A are algebraic, i.e., A outputs a representation for
+each group element it outputs. We use the notation 𝑜 1 [𝑜 2 ] to denote
+the exponent of 𝑜 1 in the representation of 𝑜 2 . For simplicity and
+compactness, we often transform the representations submitted
+by A to a reduced form [32, 33]. Given a basis 𝐼® = (𝑜 1, . . . , 𝑜𝑡 ),
+a group element 𝑜 ′ ∈ 𝐼® and an arbitrary group element 𝑜 ′′ , we
+denote 𝑜 ′ [𝑜 ′′ ] 𝐼® as the exponent of 𝑜 ′ in the representation of 𝑜 ′′
+after reducing the representation of 𝑜 ′′ to the basis 𝐼®.
+We start by defining a series of games:
+
+hence
+𝑅𝑘 = 𝑔𝑧𝑘 · ℎ 𝑦𝑘 ·
+
+𝑗 ∈ [𝑛]
+
+(40)
+
+𝑗 ∈ [𝑛]
+
+−3
+.
+𝛽𝑖,𝑘,𝑗 = 𝑐𝑖,𝑗 − Hsig (𝐾®𝑘 , 𝑝𝑘 𝑘,𝑗 , 𝑚𝑘 , 𝑅𝑘 ) · 𝛼𝑖,𝑘
+
+𝑅𝑘 ·
+
+Í
+Í
+and 𝐵𝑖 = 𝑔𝑏𝑖 · ℎ 𝑦𝑖 , where 𝑏𝑖 = 𝑗 ∈ [𝑛] 𝑏𝑖,𝑗 , 𝑦𝑖 = 𝑗 ∈ [𝑛] 𝑦𝑖,𝑗 , 𝑧𝑖 =
+Í
+𝑗 ∈ [𝑛] 𝑧𝑖,𝑗 . Consequently, we have
+3
+Ö
+𝛼3
+𝛽𝑖,𝑗,𝑘 ·𝛼𝑖,𝑘
+𝛼
+𝑅𝑘 = 𝑔𝑟𝑖,𝑘 · 𝐴𝑖 𝑖,𝑘 · 𝐵𝑖 𝑖,𝑘 ·
+𝑝𝑘 𝑗
+.
+
+3)
+
+·
+
+·𝛽𝑖,𝑗,𝑘
+
+.
+
+𝑗 ∈ [𝑛]
+
+Since 𝑇𝑖 is a valid
+transcript for all 𝑖 ∈ {0, 1}, it Ífollows that 𝐴𝑖 ·
+Í
+Î
+Î
+𝑐 𝑗 +( 𝑗 ∈ [𝑛] 𝑦𝑖,𝑗 ) 3
+𝑐 𝑗 +( 𝑗 ∈ [𝑛] 𝑦𝑖,𝑗 ) 3
+= 𝑗 ∈ [𝑛] 𝐴𝑖,𝑗 · 𝑝𝑘 𝑗
+= 𝑔𝑧𝑖 ,
+𝑗 ∈ [𝑛] 𝑝𝑘 𝑗
+
+Game0 . This game is the OMUF game against BM_SB.
+Let BAD6 be the event that occurs if A outputs a valid signature
+(𝑅, 𝑦, 𝑧) under a set of public keys 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 } such that no
+® 𝑝𝑘 𝑘 , 𝑅, 𝑚) in the hash table Tsig of Hsig for any 𝑘 ∈ [𝑛]
+entry (𝐾,
+and any message 𝑚
+Game1 . This game is identical to Game0 , except that it aborts
+and outputs 0 if BAD6 occurs.
+Claim 9. Pr[BAD6 ] ≤ negl(𝜆).
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Ioanna Karantaidou et al.
+
+Proof. We assume w.l.o.g. that A only outputs ℓ + 1 signatures.
+From the verification equation, we know that a signature (𝑅, 𝑦, 𝑧)
+for a message 𝑚 under a vector of public keys 𝐾® = (𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 ) is
+Î
+𝑐 +𝑦 3
+® 𝑝𝑘 𝑖 , 𝑅, 𝑚).
+valid iff 𝑔𝑧 · ℎ 𝑦 = 𝑅 · 𝑖 ∈ [𝑛] 𝑝𝑘 𝑖 𝑖 , where 𝑐 𝑖 = Hsig (𝐾,
+Thus, outputting a valid signature without querying Hsig previously
+® 𝑝𝑘 𝑖 , 𝑅, 𝑚) is equivalent to guessing the output of
+on the input (𝐾,
+Hsig on this input. As Hsig ’s output is uniformly random on new
+inputs, the probability that A outputs a valid signature without
+® 𝑝𝑘 𝑖 , 𝑅, 𝑚) for all 𝑖 ∈ [𝑛] is at most
+querying Hsig beforehand on (𝐾,
+1 because it must guess 𝑛 independent random values 𝑐 . Since A
+𝑖
+𝑞𝑛
+outputs ℓ + 1 signatures, the probability that it did not make a hash
+query for at least a valid signature is ℓ+1
+□
+𝑞𝑛 .
+0
+1
+Per this claim, we have that AdvGame
+≥ AdvGame
+− negl(𝜆);
+A
+A
+therefore, we assume that A wins Game1 and BAD6 does not occur.
+Define the event BAD7 that occurs if A outputs a valid signature
+(𝑅, 𝑦, 𝑧) under a set of public keys 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 }, and there is
+𝑖 ∈ [𝑛] such that the representation of 𝑝𝑘 𝑖 contains an ℎ component.
+
+Game2 . This game is identical to Game1 , except that it aborts
+and outputs 0 if BAD7 occurs.
+dlog
+Claim 10. Pr[BAD7 ] ≤ AdvR .
+6
+
+Proof. We construct a reduction R6 that takes a dlog challenge
+𝑈 as input, embeds 𝑈 in ℎ, and simulates the signer’s oracles exactly
+as described by the protocol. When A outputs 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 },
+and there exists 𝑖 ∈ [𝑛], such that the representation of 𝑝𝑘 𝑖 contains
+an ℎ component or 𝐵 1,sid component for some signing session sid
+𝑔 [𝑝𝑘 ]
+
+ℎ [𝑝𝑘 ]
+
+(recall that 𝐵 1,sid = 𝑔𝑏 1,sid ·ℎ 𝑦1,sid ). Knowing that 𝑝𝑘 𝑖 = 𝑔 ® 𝑖 ·ℎ ® 𝑖
+𝐼
+𝐼
+(note that R6 knows the discrete logarithms of all group elements
+that A may use in the representation of 𝑝𝑘 𝑖 except ℎ, therefore,
+it can aggregate all non-ℎ components as a single 𝑔 component
+and reduce the representation to the basis 𝐼 = (𝑔, ℎ)), and hence
+𝑠𝑘 𝑖 = 𝑔 [𝑝𝑘 𝑖 ] 𝐼® + dlog𝑔ℎ · ℎ [𝑝𝑘 𝑖 ] 𝐼®, R6 computes and outputs
+dlog𝑔𝑈 = dlog𝑔ℎ =
+
+problem. We provide a reduction R7 that given a discrete logarithm
+challenge 𝑈 , sets ℎ = 𝑈 and samples the other variables in pp and
+simulates the (honest) signers oracles exactly as described by the
+signing protocol:
+• Sign1 : increment the session identifier sid (initially, sid = 0),
+sample randomly 𝑐𝑜𝑚 1 ,sid, 𝑧 1,sid, 𝑢 1,sid, 𝑢 2,sid ← Z𝑞 , com−𝑢
+pute 𝐴1,sid ≔ 𝑔𝑧1,sid · 𝑝𝑘 1 1,sid , 𝐵 1,sid ≔ 𝑔𝑢2,sid , and return
+𝐴1,sid, 𝐵 1,sid, 𝑐𝑜𝑚 1,𝑖 .
+• Sign2 (sid, 𝑐 1,sid, {𝑐𝑜𝑚𝑖 }𝑖 ∈ [𝑛] ): If there is 𝑐𝑜𝑚𝑖 for 𝑖 ∈ [𝑛]
+with Tcom [𝑐𝑜𝑚𝑖 ] = ⊥, sample a random 𝑦𝑖 ← Z𝑞 and set
+Tcom [𝑐𝑜𝑚𝑖 ] = 𝑦𝑖 . Extract 𝑦𝑖 ≔ Tcom [𝑐𝑜𝑚𝑖 ] for all 𝑖 ∈ [𝑛],
+Í
+compute ỹ ≔ 𝑛𝑖=2 𝑦𝑖 , compute 𝑦1,sid ≔ (𝑢 1,sid − 𝑐 1,sid −
+ỹ) 1/3, 𝑏 1,sid ≔ 𝑢 2,sid − 𝑦1,sid · dlog𝑔ℎ, set Tcom [𝑦1,sid ] =
+𝑐𝑜𝑚 1,sid , and return 𝑦1,sid, 𝑏 1,sid .
+• Sign3 (sid): return 𝑧 1sid .
+• Hsig (Q): via lazy sampling. Return Tsig [𝑄] if Tsig [𝑄] ≠ ⊥;
+otherwise, sample 𝜉 uniformly at random, set Tsig [𝑄] = 𝜉,
+and return 𝜉.
+• Hcom (Q): via lazy sampling. Return Tcom [𝑄] if Tcom [𝑄] ≠ ⊥;
+otherwise, sample 𝜉 uniformly at random, set Tcom [𝑄] = 𝜉,
+and return 𝜉.
+Assume A outputs a valid signature (𝑅, 𝑦, 𝑧) for a message 𝑚 with
+® 𝑝𝑘 𝑘 , 𝑅, 𝑚) for some 𝑘 ∈ [𝑛] (due
+a corresponding hash query (𝐾,
+to Game1 there is at least one such a query) under a set of public
+keys 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 }. It follows that
+𝑔𝑧 · ℎ 𝑦 = 𝑅 ·
+
+𝑛
+Ö
+
+𝑐 +𝑦 3
+
+𝑝𝑘 𝑘𝑘
+
+(42)
+
+.
+
+𝑘=1
+
+Using the representation of 𝑅 that A submits to Hsig , we write
+𝑔
+
+ℎ
+
+𝑅 = 𝑔 [𝑅 ] ·ℎ [𝑅 ] ·
+
+𝑛
+Ö
+
+𝑝𝑘 𝑖 [𝑅 ]
+
+𝑝𝑘 𝑖
+
+𝐴sid
+
+Ö
+
+·
+
+𝐵 sid
+
+𝐴sid [𝑅 ] · 𝐵 sid [𝑅 ] ·
+
+sid∈ [𝑄 𝑆 ]
+
+𝑖=1
+
+𝜈
+Ö
+ℎ𝑗
+ℎ 𝑗 [𝑅 ] .
+𝑗=1
+
+(43)
+Combining both equations yields
+
+𝑠𝑘 𝑖 − 𝑔 [𝑝𝑘 𝑖 ] 𝐼®
+
+𝐴sid
+
+Ö
+
+ℎ
+
+𝑔
+
+𝑔𝑧 · ℎ 𝑦 = 𝑔 [𝑅 ] · ℎ [𝑅 ] ·
+
+𝐴sid [𝑅 ]
+
+sid∈ [𝑄 𝑆 ]
+
+.
+ℎ [𝑝𝑘 𝑖 ] 𝐼®
+
+This completes the proof.
+
+□
+dlog
+
+2
+1
+It follows that AdvGame
+≥ AdvGame
+− AdvR . Thus, we asA
+A
+6
+sume that A wins this game and that BAD7 does not occur.
+Next, we define the event BAD8 that occurs if A outputs a valid
+signature (𝑅, 𝑦, 𝑧) under a set of public keys 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 }
+® 𝑝𝑘 𝑘 , 𝑅, 𝑚) for some 𝑘 ∈ [𝑛]
+with a corresponding Hsig query (𝐾,
+Í
+and some message 𝑚, and the equation ℎ [𝑅 ] ® + 𝑛𝑘=1 (𝑐 𝑘 + 𝑦 3 +
+𝐼
+𝑝𝑘 𝑘 [𝑅 ] ) · ℎ [𝑝𝑘 𝑘 ] 𝐼® − 𝑦 ≠ 0 holds, where 𝐼 = (𝑔, ℎ).
+
+Game3 . This game is identical to Game2 , but it aborts and outputs 0 if BAD8 occurs.
+
+𝜈
+𝑛
+Ö
+Ö
+ℎ𝑗
+𝐵 sid
+𝑐 𝑖 +𝑦 3 +𝑝𝑘 𝑖 [𝑅 ]
+ℎ 𝑗 [𝑅 ] ·
+𝑝𝑘 𝑖
+·𝐵 sid [𝑅 ] ·
+.
+𝑗=1
+
+Given the Signer’s internal view of 𝐴sid and 𝐵 sid , we have
+𝑔
+
+ℎ
+
+𝑔𝑧 · ℎ 𝑦 = 𝑔 [𝑅 ] · ℎ [𝑅 ] ·
+
+Ö
+
+𝑎
+
+𝑔 sid
+
+·𝐴sid [𝑅 ]
+
+𝐵
+
+· (𝑔𝑏 sid · ℎ 𝑦sid ) sid [𝑅 ]
+
+sid∈ [𝑄 𝑆 ]
+
+·
+
+𝑛
+Ö
+
+𝑐 𝑖 +𝑦 3 +𝑝𝑘 𝑖 [𝑅 ]
+
+𝑝𝑘 𝑖
+
+.
+
+(45)
+
+𝑖=1
+
+By taking the discrete logarithm of both sides we get
+∑︁
+𝑧 + 𝑤 · 𝑦 = 𝑔 [𝑅 ] + 𝑤 · ℎ [𝑅 ] +
+𝑎 sid · 𝐴sid [𝑅 ] + 𝐵 sid [𝑅 ] ·
+sid∈ [𝑄 Sign ]
+
+dlog
+Claim 11. Pr[BAD8 ] ≤ AdvR .
+7
+
+Proof. We show that winning Game2 while the equation ℎ [𝑅 ] ®+
+𝐼
+Í𝑛
+(𝑐 +𝑦 3 +𝑝𝑘 𝑘 [𝑅 ] ) ·ℎ [𝑝𝑘 𝑘 ] 𝐼® −𝑦 ≠ 0 holds is hard under the dlog
+𝑘=1 𝑘
+
+(44)
+
+𝑖=1
+
+(𝑏 sid
++𝑤 · 𝑦sid ) +
+
+𝑛
+∑︁
+𝑘=1
+
+(𝑐 𝑘 + 𝑦 3 + 𝑝𝑘 𝑘 [𝑅 ] ) · (𝑔 [𝑝𝑘 𝑘 ] 𝐼® + 𝑤 · ℎ [𝑝𝑘 𝑘 ] 𝐼®),
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+where 𝐼 = (𝑔, ℎ). We aggregate the exponents in 𝑅’s representation of the basis of known discrete logarithms as 𝑔 [𝑅 ] ®, and all ℎ
+𝐼
+
+components of 𝑅 as ℎ [𝑅 ] ®
+𝐼
+
+𝑧 + 𝑤 · 𝑦 = 𝑔 [𝑅 ] ® + 𝑤 · ℎ [𝑅 ] ®
+𝐼
+
++
+
+𝑛
+∑︁
+
+𝐼
+
+(𝑐 𝑘 + 𝑦 3 + 𝑝𝑘 𝑘 [𝑅 ] ) · (𝑔 [𝑝𝑘 𝑘 ] 𝐼® + 𝑤 · ℎ [𝑝𝑘 𝑘 ] 𝐼®).
+
+𝑘=1
+
+Then, R7 can compute 𝑤 = dlog𝑔ℎ = dlog𝑔𝑈 by rearranging the
+equation as
+Í
+𝑧 − 𝑔 [𝑅 ] ® − 𝑛𝑘=1 (𝑐 𝑘 + 𝑦 3 + 𝑝𝑘 𝑘 [𝑅 ] ) · 𝑔 [𝑝𝑘 𝑘 ] 𝐼®
+𝐼
+𝑤=
+,
+(46)
+Í
+ℎ [𝑅 ] ® + 𝑛𝑘=1 (𝑐 𝑘 + 𝑦 3 + 𝑝𝑘 𝑘 [𝑅 ] ) · ℎ [𝑝𝑘 𝑘 ] 𝐼® − 𝑦
+𝐼
+
+if the denominator is non-zero, hence the claim.
+
+□
+dlog
+
+3
+2
+Per this claim, it holds that AdvGame
+≥ AdvGame
+− AdvR ,
+A
+A
+7
+and thus, we assume in the following that A wins Game3 and that
+BAD8 does not occur.
+Next, we define the event BAD9 , which occurs if A outputs a valid
+signature (𝑅, 𝑦, 𝑧) under a set of public keys 𝐾® = {𝑝𝑘 1, . . . , 𝑝𝑘 𝑛 }
+® 𝑝𝑘 𝑘 , 𝑅, 𝑚) for some 𝑘 ∈ [𝑛]
+with a corresponding Hsig query (𝐾,
+and some message 𝑚, and ℎ [𝑅 ] ® ≠ 𝑦, where 𝐼® = (𝑔, ℎ).
+
+𝐼
+
+Game4 . This game is identical to Game3 , except that it aborts
+and outputs 0 if BAD9 occurs.
+Claim 12. Pr[BAD9 ] = 0.
+Proof. Due to Game2 , we have that for all public keys of the
+corrupted signers 𝑝𝑘 𝑘 for 2 ≤ 𝑘 ≤ 𝑛, it must hold that ℎ [𝑝𝑘 𝑘 ] 𝐼® = 0.
+Furthermore, we know that the honestly-computed public key 𝑝𝑘 1
+Í
+has no ℎ component, i.e., ℎ [𝑝𝑘 1 ] 𝐼® = 0. It follows that 𝑛𝑘=1 (𝑐 𝑘 +𝑦 3 +
+Í𝑛
+𝑝𝑘 𝑘 [𝑅 ] ) · ℎ [𝑝𝑘 𝑘 ] 𝐼® = 0. Since per Game3 , ℎ [𝑅 ] ® + 𝑘=1 (𝑐 𝑘 + 𝑦 3 +
+𝐼
+𝑝𝑘 𝑘 [𝑅 ] ) · ℎ [𝑝𝑘 𝑘 ] 𝐼® − 𝑦 = 0 holds, it follows that ℎ [𝑅 ] ® = 𝑦.
+□
+𝐼
+
+3
+4
+It follows that AdvGame
+= AdvGame
+and A must win this
+A
+A
+Game4 , which rules out Event BAD9 .
+
+Reducing ℓ-OMMIM to Game4 . We describe now our reduction
+R1 that runs Game ℓ-OMMIM against mID with access to the oracles Prove = (Prove1, Prove2, Prove3 ) and Ver = (Ver1, Ver2, Ver3 ),
+and aims to close ℓ + 1 verifier sessions successfully.
+Initially, R1 receives public parameter pp = (G, 𝑞, 𝑔, ℎ) from the
+challenger and initializes an instance of Game4 over pp.
+Next, R1 runs A on Game4 and ensures that (i) it simulates the
+game for A perfectly, and (ii) it wins Game ℓ-OMMIM by simulating 𝑛 provers; the honest prover of the public key 𝑝𝑘 1 and 𝑛 − 1
+corrupted provers (it uses the same public keys A uses to simulates
+the corrupted signers).
+When A queries the honest signer oracles, or the random oracles
+Hcom and Hsig , R1 perfectly simulates these oracles as follows:
+
+˜ }𝑖 ∈ [𝑛] ) query to obtain 𝑏 1,sid, 𝑦1,sid ,
+Prove2 (sid, 𝑐 1,sid, {Bi,sid
+set Tcom [1, 𝑏 1,sid, 𝑦1,sid ] = 𝑐𝑜𝑚 1,sid , and return 𝑦1,sid, 𝑏 1,sid .
+• Sign3 (sid, {𝑏𝑖,sid, 𝑦𝑖,sid }𝑖 ∈ [𝑛] ): check and abort if there is a
+pair (𝑏𝑖,sid, 𝑦𝑖,sid ) such that 𝑐𝑜𝑚𝑖,sid ≠ Hcom (𝑖, 𝑏𝑖,sid, 𝑦𝑖,sid )
+or 𝐵𝑖,sid ≠ 𝑔𝑏𝑖,sid · ℎ 𝑦𝑖,sid . Generate and return 𝑧 1,sid = Prove3
+(sid, {𝑏𝑖 , 𝑦𝑖 }𝑖 ∈ [𝑛] ).
+• Hsig (Q): via lazy sampling. Return Tsig [𝑄] if Tsig [𝑄] ≠ ⊥;
+® 𝑝𝑘 𝜅 , 𝑅, 𝑚). If 𝑝𝑘 𝜅 ∉ 𝐾® (this imotherwise, parse 𝑄 as (𝐾,
+plicitly asserts 𝜅 ∈ [𝑛]), sample 𝑐 ← Z𝑞 , store Tsig [𝑄] = 𝑐,
+and return 𝑐. Otherwise, using the representation of 𝑅 A
+submits, R1 splits 𝑅 into two group elements 𝐴∗1 and 𝐵 1∗ ,
+𝐵 1,sid [𝑅 ]
+Î
+Í
+ˆ
+· ℎℎ , ℎˆ ≔ ℎ
+where 𝐵 ∗ ≔
+𝐵
+−
+𝐵 sid
+·
+1
+
+sid 1,sid
+
+[𝑅 ] 𝐼®
+
+sid
+
+[𝑅 ]
+
+ℎ [𝐵sid ] , 𝐴∗1 ≔ 𝑅/𝐵 1∗ , and sid is an index over all already
+opened signing sessions.11 Note that splitting 𝑅 this way
+ensures that all ℎ components in 𝑅, i.e. ℎ [𝑅 ] ®, are gathered
+𝐼
+in 𝐵 1∗ , because the only group elements containing ℎ components are 𝐵 1,sid for all sid, and ℎ itself. To see this, we note
+that the group elements A has seen are 𝑔, ℎ, 𝑝𝑘 𝑖 , 𝐴sid, 𝐵 sid
+for 𝑖 ∈ [𝑛] and opened signing sessions sid. Per Game2 , 𝑝𝑘 𝑖
+does not contain ℎ components, and the other group elements are generated honestly by the experiment OMMIM.
+Í
+It follows that ℎ [𝑅 ] ® = sid ℎ [𝐵1,sid ] · 𝐵 1,sid [𝑅 ] + ℎ [𝑅 ] . More𝐼
+over, per Game4 , this ensures that 𝑦1∗ = ℎ [𝑅 ] ® = 𝑦, where 𝑦
+𝐼
+is the field element in the forgery A eventually outputs if it
+decides to use 𝑅 in its forgeries. Next, sample uniformly at
+random 𝑎𝑘∗ , 𝑏𝑘∗ ← Z𝑞 and 𝑦𝑘∗ ← Z𝑞∗ for all 2 ≤ 𝑘 ≤ 𝑛, such
+Í
+Í
+Í
+that, 𝑛𝑘=2 𝑎𝑘∗ = 0, 𝑛𝑘=2 𝑏𝑘∗ = 0, and 𝑛𝑘=2 𝑦𝑘∗ = 0. Generate
+∗
+
+∗
+
+∗
+
+𝐴𝑘∗ ≔ 𝑔𝑎𝑘 , 𝐵𝑘∗ ≔ 𝑔𝑏𝑘 · ℎ 𝑦𝑘 for all 2 ≤ 𝑘 ≤ 𝑛, and open 𝑛 Verifier sessions by calling Ver1 (𝐴𝑘∗ , 𝐵𝑘∗ ) and obtain challenges
+(𝑐 𝑘 , {𝐵 ∗𝑗 } 𝑗 ∈ [𝑛] ) for 𝑘 ∈ [𝑛].
+Choosing the exponents with a zero-sum nullifies the effect
+of 𝐴𝑘∗ and 𝐵𝑘∗ for all 2 ≤ 𝑘 < 𝑛 at the verifier side because
+the multiplication of these group elements is the identity 1,
+and this way, we can make Ver3 queries for those provers by
+simply sending 𝑧𝑘 = 0. Finally, store these values for later
+® 𝑝𝑘 𝑖 , 𝑅, 𝑚)] = 𝑐 𝑖 , and return 𝑐 𝜅 .
+processing, set Tsig [(𝐾,
+• Hcom (Q): via lazy sampling. Return Tcom [𝑄] if Tcom [𝑄] ≠ ⊥;
+otherwise, sample uniform 𝜉, set Tcom [𝑄] = 𝜉, and return 𝜉.
+
+Closing the verifier sessions. When A terminates and outputs ℓ + 1
+valid signatures 𝐹® = {(𝑅𝑖 , 𝑦𝑖 , 𝑧𝑖 )}𝑖 ∈ [ℓ+1] , R1 does the following.
+First, it makes a Prove2 query (using arbitrary syntactically correct
+input) for all prover sessions sid that (i) were opened via Prove1
+queries and no Prove2 queries were made for them, and (ii) there
+exists a signature (𝑅, 𝑦, 𝑧) ∈ 𝐹®, such that, 𝑅 occurs in a hash query
+𝑄 ∈ Tsig , and 𝐵 sid [𝑅 ] ≠ 0. Making Prove2 queries for those sessions
+grants A the openings for 𝐵 1,sid . For all 𝑗 ∈ [ℓ + 1], assume the
+pair ((𝑅 𝑗 , 𝑦 𝑗 , 𝑧 𝑗 ), 𝑚 𝑗 ) is a valid signature under the keys set 𝐾® 𝑗 . It
+follows per Game1 that there exists a hash query to Hsig of the form
+® and thus, there is a verifier session
+(𝐾® 𝑗 , 𝑝𝑘 𝑘 , 𝑅 𝑗 , 𝑚 𝑗 ) with 𝑝𝑘 𝑘 ∈ 𝐾,
+• Sign1 (): generate sid, 𝐴1,sid, 𝐵 1,sid ← Prove1 (), sample 𝑐𝑜𝑚 1,sid ←
+∗ ), . . . , (𝐴∗ , 𝐵 ∗ ) with 𝑅 =
+𝑣𝑖𝑑 𝑗 that was opened using (𝐴∗1,𝑗 , 𝐵 1,𝑗
+𝑗
+𝑛,𝑗 𝑛,𝑗
+Z𝑞 , and return sid, 𝐴1,sid, 𝐵 1,sid, 𝑐𝑜𝑚 1,sid .
+˜
+˜ from
+• Sign2 (sid, 𝑐 1,sid, {𝑐𝑜𝑚𝑖,sid }𝑖 ∈ [𝑛] ): extract bi,sid and yi,sid
+11 Recall that B
+sid denotes the group element 𝐵 generated by the OMMIM experiment
+˜
+˜ , make
+˜ = 𝑔bi,sid
+Tcom using 𝑐𝑜𝑚𝑖,sid , compute Bi,sid
+· ℎ yi,sid
+and was forwarded to A upon a Sign1 query to the honest signer’s oracle.
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Ioanna Karantaidou et al.
+
+∗ . R needs to send the openings for 𝐵 ∗ for all 𝑘 ∈ [𝑛]. R
+𝐴∗1,𝑗 · 𝐵 1,𝑗
+1
+1
+𝑘
+already knows the openings for 𝐵 2∗, . . . , 𝐵𝑛∗ ; therefore, it can simply
+make Ver2 queries with input (𝑏 2∗, 𝑦2∗ ), . . . , (𝑏𝑛∗ , 𝑦𝑛∗ ). It remains for
+Í
+R1 to compute the opening for 𝐵 1∗ . It computes 𝑏 1∗ = sid 𝑏 1,sid ·
+Í
+𝐵 1,sid [𝑅 ] , and 𝑦1∗ = sid 𝑦1,sid · 𝐵 1,sid [𝑅 ] + ℎˆ for all sid. Indeed,
+Í
+𝐵 1,sid
+Î
+∗
+∗
+ˆ
+𝑏 ·𝐵
+𝐵 1∗ = 𝑔𝑏 1 · ℎ 𝑦1 because 𝐵 1∗ = sid 𝐵 1,sid [𝑅 ] · ℎℎ = 𝑔 sid sid 1,sid [𝑅 ] ·
+Í
+
+𝑦
+
+·𝐵
+
+ˆ
+
+Í
+
+𝑏
+
+·𝐵
+
+Í
+
+𝑦
+
+·𝐵
+
+⇔
+
++ℎˆ
+
+ℎ sid sid 1,sid [𝑅 ] ·ℎℎ = 𝑔 sid sid 1,sid [𝑅 ] ·ℎ sid sid 1,sid [𝑅 ] . Next, R1
+makes a Ver2 query with input (𝑏 1∗, 𝑦1∗ ), and receives 𝑛 responses of
+the form {(𝑏𝑘∗ , 𝑦𝑘∗ )}𝑘 ∈ [𝑛] (one response for every simulated prover),
+which it can ignore.
+∗ = 0 for all 2 ≤ 𝑖 ≤ 𝑛 and uses 𝑧 ∗ to
+Then, R1 generates 𝑧𝑖,𝑗
+𝑖,𝑗
+make a Ver3 query for the corrupted provers. Finally, R1 closes
+the verifier session 𝑣𝑖𝑑 𝑗 by making a Ver3 query impersonating
+∗ ≔ 𝑧 − 𝑏 ∗ . By repeating this
+the honest prover by sending 𝑧 1,𝑗
+𝑗
+1,𝑗
+procedure for all 𝑗 ∈ [𝑛], A closes ℓ + 1 verifier sessions.
+Winning Game ℓ-OMMIMmID . For each closed verifier session
+𝑣𝑖𝑑 𝑗 , let 𝑅 𝑗 , 𝑦 𝑗 , 𝑧 𝑗 be the values 𝑅, 𝑦, 𝑧 at the verifier side and 𝐾® =
+{𝑝𝑘 1,𝑗 , . . . , 𝑝𝑘 𝑛,𝑗 } the public keys for which the session verifies. We
+show that the verification equation of 𝑣𝑖𝑑 𝑗 necessarily holds if the
+forgery wins the game OMUF. In particular, the mID verification
+
+𝑐 𝑖,𝑗 +𝑦 𝑗 3
+. This means
+𝑖 ∈ [𝑛] 𝑝𝑘 𝑖,𝑗
+Í
+𝑛
+𝑛
+∗ )3
+Í𝑛 ∗
+Í𝑛 ∗
+Ö
+Ö
+∗
+𝑐 𝑖,𝑗 +( 𝑛𝑘=1 𝑦𝑘,𝑗
+∗
+𝑔 𝑖=1 𝑧𝑖,𝑗 · ℎ 𝑖=1 𝑦𝑖,𝑗 =
+𝐴𝑖,𝑗
+· ℎ 𝑦𝑖,𝑗 ·
+𝑝𝑘 𝑖,𝑗
+𝑖=1
+𝑖=1
+Í𝑛 ∗
+Í𝑛 ∗
+∗
+∗
+∗
+𝑧 1,𝑗
+𝑦1,𝑗
+𝑧𝑖,𝑗
+𝑦𝑖,𝑗
+∗
+𝑖=2
+𝑖=2
+𝑔 ·𝑔
+·ℎ
+·ℎ
+= 𝐴1,𝑗 · ℎ 𝑦1,𝑗
+𝑛
+𝑛
+∗ +Í𝑛 𝑦 ∗ ) 3
+Ö
+Ö
+∗
+𝑐 𝑖,𝑗 +(𝑦1,𝑗
+𝑘=2 𝑘,𝑗
+∗
+·
+𝐴𝑖,𝑗
+· ℎ 𝑦𝑖,𝑗 ·
+𝑝𝑘 𝑖,𝑗
+𝑖=2
+𝑖=1
+𝑛
+Ö
+∗
+∗
+∗
+𝑐 𝑖,𝑗 +𝑦 ∗3
+𝑔𝑧1,𝑗 · ℎ 𝑦1,𝑗 = 𝐴∗1,𝑗 · ℎ 𝑦1,𝑗 ·
+𝑝𝑘 𝑖,𝑗 1,𝑗
+𝑖=1
+𝑛
+Ö
+∗
+∗
+∗
+𝑐 𝑖,𝑗 +𝑦 ∗3
+𝑦
+−𝑏
+𝑔𝑧 𝑗 · ℎ 1,𝑗 · 𝑔 1,𝑗 = 𝐴∗1,𝑗 · ℎ 𝑦1,𝑗 ·
+𝑝𝑘 𝑖,𝑗 1,𝑗
+𝑖=1
+𝑛
+Ö
+∗
+∗
+∗
+𝑐 𝑖,𝑗 +𝑦 ∗3
+𝑔𝑧 𝑗 · ℎ 𝑦1,𝑗 = 𝐴∗1,𝑗 · ℎ 𝑦1,𝑗 · 𝑔𝑏 1,𝑗 ·
+𝑝𝑘 𝑖,𝑗 1,𝑗
+𝑖=1
+𝑛
+3
+Ö
+𝑐
++𝑦
+𝑖,𝑗
+𝑝𝑘 𝑖,𝑗 𝑗 | BM_SB Ver. Eq.
+𝑔𝑧 𝑗 · ℎ 𝑦 𝑗 = 𝑅 𝑗 ·
+𝑖=1
+
+equation implies 𝑔𝑧 𝑗 · ℎ 𝑦 𝑗 = 𝑅 𝑗 ·
+
+⇔
+
+⇔
+
+⇔
+Game4
+
+⇐⇒
+
+Î
+
+Since the forgeries are valid, it follows that the verification equation
+of BM_SB holds.
+□
+
+Blind Multisignatures for Anonymous Tokens with Decentralized Issuance
+
+
+
+CCS ’24, October 14–18, 2024, Salt Lake City, UT, USA.
+
+Prove1 ,Prove2 ,Prove3
+R1 ℓ-OMMIM,mID
+(pp):
+
+((𝑚 1, 𝜎1 ), . . . , (𝑚 ℓ+1, 𝜎ℓ+1 )) ← ASign1 ,Sign2 ,Sign3 ,Hcom ,Hsig (pp)
+For all 𝑣𝑖𝑑:
+Í
+∗
+𝑦 𝑣𝑖𝑑,1
+≔ 𝑗 ∈ [𝑛] 𝑦𝑝𝑖𝑑,𝑗 · 𝐵𝑝𝑖𝑑,1 [𝑅 ] · ℎ [𝑅 ]
+Í
+∗
+𝑏 𝑣𝑖𝑑,1
+≔ 𝑗 ∈ [𝑛] 𝑏𝑝𝑖𝑑,1 · 𝐵𝑝𝑖𝑑,1 [𝑅 ]
+For all 𝑖 ∈ [𝑛]:
+∗ , 𝑦∗
+{(𝑏 𝑣𝑖𝑑,𝑘 , 𝑦 𝑣𝑖𝑑,𝑘 )}𝑘 ∈ [𝑛] ← Ver2 (𝑣𝑖𝑑, 𝑏 𝑣𝑖𝑑,𝑖
+)
+𝑣𝑖𝑑,𝑖
+For 𝑖 = 1, . . . , ℓ + 1 :
+Parse 𝜎𝑖 as 𝑅𝑖 , 𝑦𝑖 , 𝑧𝑖
+Determine 𝑣𝑖𝑑 by finding 𝑅 𝑣𝑖𝑑 = 𝑅𝑖 in Tsig
+∗
+∗
+𝑧 𝑣𝑖𝑑,1
+≔ 𝑧𝑖 − 𝑏 𝑣𝑖𝑑,1
+𝑏 ← Ver3 (𝑣𝑖𝑑, 𝑧 𝑣𝑖𝑑,1 )
+For 𝑗 = 2, . . . , 𝑛:
+𝑧 𝑣𝑖𝑑,𝑗 ≔ 0
+𝑏 ← Ver3 (𝑣𝑖𝑑, 𝑧 𝑣𝑖𝑑,𝑗 )
+
+Oracle Sign1 (⊥):
+(sid, 𝐴sid,1, 𝐵 sid,1 ) ← Prove1 (⊥)
+𝑐𝑜𝑚 sid,1 ← Z𝑞
+Return (sid, 𝐴sid,1, 𝐵 sid,1, 𝑐𝑜𝑚 sid,1 )
+Oracle Sign2 (sid, 𝑐 sid,1, {𝑐𝑜𝑚 sid,𝑘 , 𝐵 sid,𝑘 }𝑘 ∈ [𝑛] ):
+For all 𝑘 ∈ [𝑛] :
+Extract 𝑘 sid, 𝑏 sid,𝑘 , 𝑦sid,𝑘 from Tcom
+𝐵 sid,𝑘 ≔ 𝑔𝑏 sid,𝑘 · ℎ 𝑦sid,𝑘
+(𝑏 sid,1, 𝑦sid,1 ) ← Prove2 (sid, 𝑐 sid,1, {𝐵 sid,𝑘 }𝑘 ∈ [𝑛] )
+Tcom [(1sid, 𝑏 sid,1, 𝑦sid,1 )] ≔ 𝑐𝑜𝑚 sid,1
+Return (𝑏 sid,1, 𝑦sid,1 )
+Oracle Sign3 (sid, {𝑏 sid,𝑘 , 𝑦sid,𝑘 }𝑘 ∈ [𝑛] ):
+If ∃𝑘 ∈ [𝑛] : 𝑐𝑜𝑚 sid,𝑘 ≠ Hcom (𝑘 sid, 𝑏 sid,𝑘 , 𝑦sid,𝑘 )
+∨ 𝐵 sid,𝑘 ≠ 𝑔𝑏 sid,𝑘 · ℎ 𝑦sid,𝑘 :
+Abort
+𝑧 sid,1 ← Prove3 (𝑝𝑖𝑑, {𝑏 sid,𝑘 , 𝑦sid,𝑘 })𝑘 ∈ [𝑛]
+Return 𝑧 sid,1
+Oracle Hcom (𝑄):
+If Tcom [𝑄] ≠ ⊥ :
+Return Tcom [𝑄]
+𝜉 ← Z𝑞
+Tcom [𝑄] ≔ 𝜉
+Return 𝜉
+
+Oracle Hsig (𝑄):
+If Tsig [𝑄] ≠ ⊥ : Return Tsig [𝑄]
+Parse 𝑄 as 𝐾®𝑣𝑖𝑑 , 𝑝𝑘 𝑣𝑖𝑑,𝜅 , 𝑅 𝑣𝑖𝑑 , 𝑚 𝑣𝑖𝑑
+If 𝑝𝑘 𝑣𝑖𝑑,𝜅 ∉ 𝐾®𝑣𝑖𝑑 :
+𝑐 ← Z𝑞
+Tsig [𝑄] ≔ 𝑐
+Return c
+𝐵𝑝𝑖𝑑,1 [𝑅 ]
+Î
+∗
+𝐵 𝑣𝑖𝑑,1
+≔ 𝑝𝑖𝑑 ∈𝑄 Sign 𝐵𝑝𝑖𝑑,1 𝑣𝑖𝑑 · ℎ [𝑅
+
+𝑣𝑖𝑑 ]
+
+𝐴∗𝑣𝑖𝑑,1 ≔ 𝐵𝑅∗𝑣𝑖𝑑
+
+𝑣𝑖𝑑,1
+
+For 𝑖 = 2, . . . , 𝑛 − 1 :
+𝑦 𝑣𝑖𝑑,𝑖 , 𝑎 𝑣𝑖𝑑,𝑖 , 𝑏 𝑣𝑖𝑑,𝑖 ← Z𝑞
+Í
+∗
+𝑦 𝑣𝑖𝑑,𝑛
+≔ − 2≤𝑖 ≤𝑛−1 𝑦 𝑣𝑖𝑑,𝑖
+Í
+𝑎 ∗𝑣𝑖𝑑,𝑛 ≔ − 2≤𝑖 ≤𝑛−1 𝑎 𝑣𝑖𝑑,𝑖
+Í
+∗
+𝑏 𝑣𝑖𝑑,𝑛
+≔ − 2≤𝑖 ≤𝑛−1 𝑏 𝑣𝑖𝑑,𝑖
+For 𝑖 = 2, . . . , 𝑛 :
+∗
+∗
+∗
+∗
+𝐴∗𝑣𝑖𝑑,𝑖 ≔ 𝑔𝑎 𝑣𝑖𝑑,𝑖 , 𝐵 𝑣𝑖𝑑,𝑖
+≔ 𝑔𝑏 𝑣𝑖𝑑,𝑖 · ℎ 𝑦𝑣𝑖𝑑,𝑖
+∗
+)
+(𝑐 𝑣𝑖𝑑,𝑖 , {𝐵 𝑣𝑖𝑑,𝑘 }𝑘 ∈ [𝑛] ) ← Ver1 (𝑖, 𝐴∗𝑣𝑖𝑑,𝑖 , 𝐵 𝑣𝑖𝑑,𝑖
+For all 𝑖 ∈ [𝑛]: Tsig [(𝐾®𝑣𝑖𝑑 , 𝑝𝑘 𝑣𝑖𝑑,𝑖 , 𝑅 𝑣𝑖𝑑 , 𝑚 𝑣𝑖𝑑 )] ≔ 𝑐 𝑣𝑖𝑑,𝑖
+Return 𝑐 𝑣𝑖𝑑,𝜅
+
+
+
+
+Figure 6: Reduction R1 , which reduces Game4 to Game ℓ-OMMIM against mID.
+
+

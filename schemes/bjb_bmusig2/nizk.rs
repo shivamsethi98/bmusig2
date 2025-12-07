@@ -387,6 +387,7 @@ mod tests {
         let witness = BJBWitness {
             rho: Fr::rand(&mut rng),
             witness: (0..8).map(|_| Fr::rand(&mut rng)).collect(),
+            k_hint: Fr::rand(&mut rng),
         };
         
         println!("Generating proof...");
@@ -397,12 +398,12 @@ mod tests {
         println!("Proof attempt completed in {:?}", start.elapsed());
         
         match result {
-            Ok(proof) => {
+            Ok((proof, circuit_inputs)) => {
                 println!("Proof size: {} bytes", proof.to_bytes().unwrap().len());
                 
                 println!("Verifying proof...");
                 let start = Instant::now();
-                let valid = verify(&public_inputs, &proof).expect("Verification failed");
+                let valid = verify(&circuit_inputs, &proof).expect("Verification failed");
                 println!("Verification completed in {:?}", start.elapsed());
                 assert!(valid, "Proof should be valid");
             }

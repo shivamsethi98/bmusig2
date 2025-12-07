@@ -58,7 +58,8 @@ pub use nizk::{
 pub use poseidon::{PoseidonHasher, PoseidonEx, poseidon_sponge_7};
 pub use protocol::{
     generator, scalar_mul, point_add, to_affine,
-    aggregate_public_keys, aggregate_nonces, aggregate_signatures,
+    aggregate_public_keys, aggregate_public_keys_musig2, aggregate_nonces, aggregate_signatures,
+    compute_key_agg_coeff, compute_all_key_agg_coeffs,
     verify_signature, compute_k_hint,
     BJBMuSig2Signer, BJBMuSig2User,
 };

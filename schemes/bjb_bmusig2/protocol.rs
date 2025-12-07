@@ -237,6 +237,62 @@ pub fn to_ark_affine(p: &EdwardsProjective) -> EdwardsAffine {
 // BJB MuSig2 Signer
 // ============================================================================
 
+// ============================================================================
+// Key Aggregation Coefficients (MuSig2 style)
+// ============================================================================
+
+/// Compute key aggregation coefficient a_i = H_agg(K, X_i)
+/// This prevents rogue-key attacks in the plain public-key model
+/// 
+/// Paper formula: a_i := H_agg(K, X_i) where K is the set of all public keys
+/// The hash includes all public keys to bind the coefficient to the signing set
+pub fn compute_key_agg_coeff(all_pks: &[EdwardsAffine], pk_i: &EdwardsAffine) -> BN254Fr {
+    use crate::poseidon::PoseidonHasher;
+    
+    // H_agg(K, X_i) = Poseidon(X_1.x, X_1.y, ..., X_n.x, X_n.y, X_i.x, X_i.y)
+    // For efficiency, we hash: Poseidon(hash_of_all_pks, X_i.x, X_i.y)
+    let hasher = PoseidonHasher::new();
+    
+    // First, hash all public keys together to get a commitment to K
+    // We use a chain: h0 = Poseidon(X_1.x, X_1.y), h1 = Poseidon(h0, X_2.x), etc.
+    let mut k_hash = BN254Fr::from(0u64);
+    for pk in all_pks {
+        k_hash = hasher.hash3(&k_hash, &pk.x, &pk.y);
+    }
+    
+    // Then hash with this specific public key: a_i = Poseidon(K_hash, X_i.x, X_i.y)
+    hasher.hash3(&k_hash, &pk_i.x, &pk_i.y)
+}
+
+/// Compute all key aggregation coefficients for a set of public keys
+/// Returns coefficients in the same order as input public keys
+pub fn compute_all_key_agg_coeffs(all_pks: &[EdwardsAffine]) -> Vec<BN254Fr> {
+    all_pks.iter()
+        .map(|pk| compute_key_agg_coeff(all_pks, pk))
+        .collect()
+}
+
+/// Aggregate public keys with MuSig2 coefficients: X = Σ a_i * X_i
+/// This is the correct aggregation that prevents rogue-key attacks
+pub fn aggregate_public_keys_musig2(pks: &[EdwardsAffine]) -> EdwardsAffine {
+    let coeffs = compute_all_key_agg_coeffs(pks);
+    
+    let sum: EdwardsProjective = pks.iter()
+        .zip(coeffs.iter())
+        .map(|(pk, a_i)| {
+            // Convert pk to arkworks form, multiply by a_i
+            let pk_ark = EdwardsProjective::from(circ_to_ark(pk));
+            scalar_mul_bn254(a_i, &pk_ark)
+        })
+        .fold(EdwardsProjective::zero(), |acc, pk| acc + pk);
+    
+    to_affine(&sum)
+}
+
+// ============================================================================
+// BJB MuSig2 Signer
+// ============================================================================
+
 /// Individual signer in the multi-signature scheme
 pub struct BJBMuSig2Signer {
     /// Private signing key (BJB scalar)
@@ -246,6 +302,8 @@ pub struct BJBMuSig2Signer {
     /// Nonce secrets for current session
     r1: Option<BJBFr>,
     r2: Option<BJBFr>,
+    /// Key aggregation coefficient for current signing set (computed per session)
+    key_agg_coeff: Option<BN254Fr>,
 }
 
 impl BJBMuSig2Signer {
@@ -258,6 +316,7 @@ impl BJBMuSig2Signer {
             pk,
             r1: None,
             r2: None,
+            key_agg_coeff: None,
         }
     }
 
@@ -269,12 +328,20 @@ impl BJBMuSig2Signer {
             pk,
             r1: None,
             r2: None,
+            key_agg_coeff: None,
         }
     }
 
     /// Get public key
     pub fn public_key(&self) -> EdwardsAffine {
         to_affine(&self.pk)
+    }
+
+    /// Set the key aggregation coefficient for this signing session
+    /// Must be called before partial_sign() with the set of all public keys
+    pub fn set_key_agg_coeff(&mut self, all_pks: &[EdwardsAffine]) {
+        let my_pk = self.public_key();
+        self.key_agg_coeff = Some(compute_key_agg_coeff(all_pks, &my_pk));
     }
 
     /// Generate nonces for signing round
@@ -292,18 +359,21 @@ impl BJBMuSig2Signer {
     }
 
     /// Compute partial signature given b and c (as BN254 field elements from hash)
+    /// Paper formula: s_i = r1_i + b * r2_i + c * a_i * x_i
     /// Returns BJB scalar that will be aggregated
     pub fn partial_sign(&self, b: &BN254Fr, c: &BN254Fr) -> BJBFr {
         let r1 = self.r1.expect("Must generate nonces first");
         let r2 = self.r2.expect("Must generate nonces first");
+        let a_i = self.key_agg_coeff.expect("Must call set_key_agg_coeff first");
         
-        // Convert b, c to BJB scalars
+        // Convert b, c, a_i to BJB scalars
         let b_bjb = bn254_to_bjb(b);
         let c_bjb = bn254_to_bjb(c);
+        let a_i_bjb = bn254_to_bjb(&a_i);
         
-        // s_i = r1_i + b * r2_i + c * sk_i
+        // s_i = r1_i + b * r2_i + c * a_i * x_i (paper formula)
         let r_eff = r1 + (b_bjb * r2);
-        r_eff + (c_bjb * self.sk)
+        r_eff + (c_bjb * a_i_bjb * self.sk)
     }
 }
 
@@ -348,6 +418,16 @@ impl BJBMuSig2User {
     /// Get encryption randomness (for proof generation)
     pub fn get_rho(&self) -> Option<BJBFr> {
         self.rho
+    }
+
+    /// Get blinding factor alpha (for verification)
+    pub fn get_alpha(&self) -> Option<BN254Fr> {
+        self.alpha
+    }
+
+    /// Get blinding factor beta (for verification)
+    pub fn get_beta(&self) -> Option<BN254Fr> {
+        self.beta
     }
 
     /// Compute the encrypted message and ElGamal ciphertext
@@ -499,11 +579,11 @@ impl BJBMuSig2User {
         (public_inputs, witness)
     }
 
-    /// Unblind the signature: s' = s - alpha
+    /// Unblind the signature: s' = s + alpha (blind Schnorr protocol)
     pub fn unblind_signature(&self, s: &BJBFr) -> BJBFr {
         let alpha = self.alpha.expect("Must encrypt message first");
         let alpha_bjb = bn254_to_bjb(&alpha);
-        *s - alpha_bjb
+        *s + alpha_bjb  // Addition, not subtraction!
     }
 }
 
@@ -511,10 +591,17 @@ impl BJBMuSig2User {
 // Aggregation Functions
 // ============================================================================
 
-/// Aggregate public keys (sum of all signers' public keys)
+/// Aggregate public keys with MuSig2 coefficients: X = Σ a_i * X_i
+/// This is the correct MuSig2-style aggregation that prevents rogue-key attacks
 /// Input: circomlib-form points, Output: circomlib-form point
 pub fn aggregate_public_keys(pks: &[EdwardsAffine]) -> EdwardsAffine {
-    // Convert to arkworks form, aggregate, convert back
+    aggregate_public_keys_musig2(pks)
+}
+
+/// Simple sum of public keys (NO rogue-key protection - use only for testing)
+/// Input: circomlib-form points, Output: circomlib-form point
+#[allow(dead_code)]
+pub fn aggregate_public_keys_simple(pks: &[EdwardsAffine]) -> EdwardsAffine {
     let sum: EdwardsProjective = pks.iter()
         .map(|pk| EdwardsProjective::from(circ_to_ark(pk)))
         .fold(EdwardsProjective::zero(), |acc, pk| acc + pk);
@@ -537,22 +624,27 @@ pub fn aggregate_signatures(sigs: &[BJBFr]) -> BJBFr {
 }
 
 /// Verify a Schnorr signature (R, s) on message m with public key X
+/// Points x and r should be in CIRCOMLIB form (for Poseidon hashing compatibility)
 pub fn verify_signature(
-    x: &EdwardsAffine,
-    r: &EdwardsAffine,
+    x: &EdwardsAffine,      // circomlib form
+    r: &EdwardsAffine,      // circomlib form
     s: &BJBFr,
     msg: &BN254Fr,
 ) -> bool {
     let hasher = PoseidonHasher::new();
     
-    // c = H(R.x, X.x, msg)
+    // c = H(R.x, X.x, msg) - use circomlib coordinates for hash
     let c = hasher.hash3(&r.x, &x.x, msg);
     let c_bjb = bn254_to_bjb(&c);
     
-    // Verify: s*G == R + c*X
+    // Convert to arkworks form for curve operations
+    let x_ark = circ_to_ark(x);
+    let r_ark = circ_to_ark(r);
+    
+    // Verify: s*G == R + c*X (in arkworks coordinates)
     let s_g = scalar_mul(s, &generator());
-    let c_x = scalar_mul(&c_bjb, &EdwardsProjective::from(*x));
-    let rhs = point_add(&EdwardsProjective::from(*r), &c_x);
+    let c_x = scalar_mul(&c_bjb, &EdwardsProjective::from(x_ark));
+    let rhs = point_add(&EdwardsProjective::from(r_ark), &c_x);
     
     s_g == rhs
 }
@@ -590,6 +682,23 @@ mod tests {
         let c = hasher.hash3(&r_point.x, &pk.x, &msg);
         let c_bjb = bn254_to_bjb(&c);
         let s = r + (c_bjb * sk);
+        
+        // Debug
+        println!("sk: {:?}", sk);
+        println!("pk: ({:?}, {:?})", pk.x, pk.y);
+        println!("r: {:?}", r);
+        println!("r_point: ({:?}, {:?})", r_point.x, r_point.y);
+        println!("c (BN254): {:?}", c);
+        println!("c_bjb: {:?}", c_bjb);
+        println!("s: {:?}", s);
+        
+        // Manual verification
+        let s_g = scalar_mul(&s, &generator());
+        let c_x = scalar_mul(&c_bjb, &EdwardsProjective::from(pk));
+        let rhs = point_add(&EdwardsProjective::from(r_point), &c_x);
+        println!("s*G: ({:?}, {:?})", to_affine(&s_g).x, to_affine(&s_g).y);
+        println!("R + c*X: ({:?}, {:?})", to_affine(&rhs).x, to_affine(&rhs).y);
+        println!("Equal: {}", s_g == rhs);
         
         // Verify
         assert!(verify_signature(&pk, &r_point, &s, &msg));

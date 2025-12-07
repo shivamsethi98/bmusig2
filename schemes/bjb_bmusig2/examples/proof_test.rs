@@ -168,6 +168,12 @@ async fn main() {
     // ========================================================================
     println!("\n--- Phase 6: Partial Signatures ---");
     
+    // IMPORTANT: Set key aggregation coefficients before signing
+    // Each signer computes a_i = H_agg(K, X_i) and uses it in partial signature
+    for signer in signers.iter_mut() {
+        signer.set_key_agg_coeff(&public_keys);
+    }
+    
     let partial_sigs: Vec<BJBFr> = signers.iter()
         .map(|s| s.partial_sign(&b, &c))
         .collect();
@@ -176,6 +182,64 @@ async fn main() {
     let s = user.unblind_signature(&s_blinded);
     
     println!("✓ Final signature computed");
+    
+    // ========================================================================
+    // Phase 7: Verify Final Schnorr Signature
+    // ========================================================================
+    println!("\n--- Phase 7: Final Schnorr Verification ---");
+    
+    // The final signature (R', s') should verify as: g^s' = R' * X^c'
+    // where R' is the blinded nonce and c' = H(R', X, msg)
+    // Note: The user's R' includes blinding factors, so we need the user's R'
+    // Actually, for verification we use the UNBLINDED signature with the standard R
+    // Let's verify using verify_signature which computes c = H(R.x, X.x, msg)
+    
+    // For the blinded protocol, the final signature is (R', s') where:
+    // - R' = g^α * X^β * R (user's blinded R)
+    // - s' = s + α (unblinded s)
+    // Verification: g^s' = R' * X^c' where c' = H(R', X, msg)
+    
+    // We need to compute R' = alpha*G + beta*X + R
+    let alpha = user.get_alpha().expect("alpha should be set");
+    let beta = user.get_beta().expect("beta should be set");
+    let alpha_bjb = bn254_to_bjb(&alpha);
+    let beta_bjb = bn254_to_bjb(&beta);
+    
+    let alpha_g = scalar_mul(&alpha_bjb, &bjb_bmusig2::protocol::generator());
+    let beta_x = scalar_mul(&beta_bjb, &EdwardsProjective::from(circ_to_ark(&x_agg)));
+    let r_prime = point_add(&point_add(&r_eff, &alpha_g), &beta_x);
+    let r_prime_affine = to_affine(&r_prime);
+    
+    // Debug: print key values
+    println!("DEBUG: alpha = {:?}", alpha);
+    println!("DEBUG: beta = {:?}", beta);
+    println!("DEBUG: s (final) = {:?}", s);
+    println!("DEBUG: r_eff = ({:?}, {:?})", to_affine(&r_eff).x, to_affine(&r_eff).y);
+    println!("DEBUG: r_prime = ({:?}, {:?})", r_prime_affine.x, r_prime_affine.y);
+    
+    // Manual verification
+    let hasher = PoseidonHasher::new();
+    let c_prime = hasher.hash3(&r_prime_affine.x, &x_agg.x, &msg);
+    println!("DEBUG: c' (recomputed) = {:?}", c_prime);
+    
+    let c_prime_bjb = bn254_to_bjb(&c_prime);
+    let s_g = scalar_mul(&s, &bjb_bmusig2::protocol::generator());
+    let c_x = scalar_mul(&c_prime_bjb, &EdwardsProjective::from(circ_to_ark(&x_agg)));
+    let rhs = point_add(&EdwardsProjective::from(circ_to_ark(&r_prime_affine)), &c_x);
+    
+    println!("DEBUG: s*G = ({:?}, {:?})", to_affine(&s_g).x, to_affine(&s_g).y);
+    println!("DEBUG: R' + c'*X = ({:?}, {:?})", to_affine(&rhs).x, to_affine(&rhs).y);
+    println!("DEBUG: Equal = {}", s_g == rhs);
+    
+    // Verify using our verify_signature function
+    let sig_valid = bjb_bmusig2::protocol::verify_signature(&x_agg, &r_prime_affine, &s, &msg);
+    
+    if sig_valid {
+        println!("✓ Final Schnorr signature VERIFIED");
+    } else {
+        println!("✗ Final Schnorr signature verification FAILED");
+        std::process::exit(1);
+    }
     
     // Sanity check
     use ark_std::Zero;
