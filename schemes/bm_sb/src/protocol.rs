@@ -676,3 +676,29 @@ mod tests {
         assert!(verified, "BM_SB signature verification failed!");
     }
 }
+
+// ============================================================================
+// Helper Functions for External Use (e.g., eval crate)
+// ============================================================================
+
+/// Create a set of signers with random keys for benchmarking
+/// Returns (signers, public_keys) where public_keys is a Vec<Affine>
+pub fn create_signer_set(num_signers: usize) -> (Vec<BMSBSigner>, Vec<Affine>) {
+    let mut rng = OsRng;
+    let g = Projective::generator();
+    
+    let sks: Vec<Fr> = (0..num_signers)
+        .map(|_| Fr::rand(&mut rng))
+        .collect();
+    
+    let pks: Vec<Affine> = sks.iter()
+        .map(|sk| (g * sk).into())
+        .collect();
+    
+    let signers: Vec<BMSBSigner> = sks.iter()
+        .enumerate()
+        .map(|(i, sk)| BMSBSigner::new_with_index(*sk, i))
+        .collect();
+    
+    (signers, pks)
+}

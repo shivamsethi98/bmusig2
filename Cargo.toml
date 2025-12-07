@@ -4,7 +4,8 @@ members = [
     "schemes/bm_sb",
     "schemes/bmusig_spartan",
     "schemes/bjb_bmusig2",
-    "harness"
+    "harness",
+    "eval"
 ]
 resolver = "2"
 
