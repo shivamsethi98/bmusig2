@@ -30,7 +30,7 @@ pub type BN254Fr = ark_bn254::Fr;
 pub type BJBFr = ark_ed_on_bn254::Fr;
 
 use ark_ed_on_bn254::{EdwardsAffine, EdwardsProjective};
-use ark_ec::{CurveGroup, PrimeGroup};
+use ark_ec::CurveGroup;
 use ark_ff::{UniformRand, PrimeField, BigInteger};
 use ark_std::Zero;
 use rand::Rng;
@@ -383,7 +383,8 @@ impl BJBMuSig2Signer {
 
 /// The party requesting blind signatures
 pub struct BJBMuSig2User {
-    /// Decryption key (BJB scalar)
+    /// Decryption key (BJB scalar) - kept for potential future use in message decryption
+    #[allow(dead_code)]
     dk: BJBFr,
     /// Encryption key (public)
     ek: EdwardsProjective,

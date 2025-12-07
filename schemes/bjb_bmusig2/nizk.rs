@@ -153,8 +153,6 @@ pub fn init_circuit(base_path: &Path) -> Result<(), NizkError> {
     let builder = CircomBuilder::new(cfg);
     let circom = builder.setup();
 
-    println!("DEBUG init: setup circuit num_constraints = {}", circom.r1cs.constraints.len());
-
     // Generate proving and verifying keys
     let mut rng = thread_rng();
     let params = GrothBn::generate_random_parameters_with_reduction(circom, &mut rng)
@@ -225,7 +223,6 @@ pub fn prove(
 
     // Setup for key generation (SAME builder - important!)
     let circom_setup = builder.setup();
-    println!("DEBUG prove: setup circuit num_constraints = {}", circom_setup.r1cs.constraints.len());
 
     // Generate keys for this circuit
     let mut rng = thread_rng();
@@ -236,16 +233,9 @@ pub fn prove(
     let circom = builder.build()
         .map_err(|e| NizkError::ProofGeneration(format!("Witness generation failed: {}", e)))?;
 
-    println!("DEBUG prove: built circuit num_constraints = {}", circom.r1cs.constraints.len());
-    println!("DEBUG prove: num_inputs = {}", circom.r1cs.num_inputs);
-    println!("DEBUG prove: num_aux = {}", circom.r1cs.num_aux);
-    println!("DEBUG prove: num_variables = {}", circom.r1cs.num_variables);
-    
-    // Check witness generation
-    if let Some(witness_vec) = &circom.witness {
-        println!("DEBUG prove: witness len = {}", witness_vec.len());
-    } else {
-        println!("DEBUG prove: NO WITNESS!");
+    // Verify witness was generated
+    if circom.witness.is_none() {
+        return Err(NizkError::ProofGeneration("Witness generation failed: no witness".into()));
     }
 
     // Check if constraints are satisfied before proving
@@ -256,22 +246,19 @@ pub fn prove(
             .map_err(|e| NizkError::ProofGeneration(format!("Constraint generation failed: {}", e)))?;
         let is_satisfied = cs.is_satisfied()
             .map_err(|e| NizkError::ProofGeneration(format!("Satisfaction check failed: {}", e)))?;
-        println!("DEBUG prove: constraints satisfied = {}", is_satisfied);
         if !is_satisfied {
             // Try to find which constraint failed
             if let Some(unsat) = cs.which_is_unsatisfied()
                 .map_err(|e| NizkError::ProofGeneration(format!("Unsat check failed: {}", e)))? {
-                println!("DEBUG prove: unsatisfied constraint: {:?}", unsat);
+                return Err(NizkError::ProofGeneration(format!("Unsatisfied constraint: {:?}", unsat)));
             }
-            return Err(NizkError::ProofGeneration("Constraints not satisfied!".into()));
+            return Err(NizkError::ProofGeneration("Constraints not satisfied".into()));
         }
     }
 
     // Extract public inputs from circuit for verification
     let circuit_pub_inputs = circom.get_public_inputs()
         .ok_or_else(|| NizkError::ProofGeneration("No public inputs".into()))?;
-    
-    println!("DEBUG prove: circuit_pub_inputs.len() = {}", circuit_pub_inputs.len());
 
     // Generate proof
     let proof = GrothBn::prove(&params, circom, &mut rng)
@@ -280,13 +267,10 @@ pub fn prove(
     // Process VK for verification
     let pvk = GrothBn::process_vk(&params.vk)
         .map_err(|e| NizkError::ProofGeneration(format!("VK processing failed: {}", e)))?;
-    
-    println!("DEBUG prove: pvk.gamma_abc_g1.len() = {}", pvk.vk.gamma_abc_g1.len());
 
     // Verify immediately to ensure proof is valid
     let valid = GrothBn::verify_with_processed_vk(&pvk, &circuit_pub_inputs, &proof)
         .map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?;
-    println!("DEBUG: immediate verification = {}", valid);
 
     if !valid {
         return Err(NizkError::ProofGeneration("Proof generated but verification failed".into()));
@@ -312,9 +296,6 @@ pub fn verify(
     // First try thread-local PVK (from most recent prove() call)
     let result = CURRENT_PVK.with(|cell| {
         if let Some(pvk) = cell.borrow().as_ref() {
-            println!("DEBUG: pvk.gamma_abc_g1.len() = {}", pvk.vk.gamma_abc_g1.len());
-            println!("DEBUG: circuit_inputs.len() = {}", circuit_inputs.len());
-            
             Some(Groth16::<Bn254>::verify_with_processed_vk(pvk, circuit_inputs, &proof.proof))
         } else {
             None
@@ -327,10 +308,7 @@ pub fn verify(
     
     // Fall back to global VERIFYING_KEY
     let pvk = VERIFYING_KEY.get().ok_or(NizkError::NotInitialized)?;
-    
-    println!("DEBUG: pvk.gamma_abc_g1.len() = {}", pvk.vk.gamma_abc_g1.len());
-    println!("DEBUG: circuit_inputs.len() = {}", circuit_inputs.len());
-    
+
     // Use Groth16<Bn254> without CircomReduction for verification
     let valid = Groth16::<Bn254>::verify_with_processed_vk(pvk, circuit_inputs, &proof.proof)
         .map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?;

@@ -9,12 +9,12 @@ use ark_ff::{PrimeField, BigInteger};
 use ark_ed_on_bn254::EdwardsProjective;
 
 use bjb_bmusig2::protocol::{
-    BJBFr, BN254Fr, bn254_to_bjb, circ_to_ark, compute_k_hint,
+    BJBFr, BN254Fr, bn254_to_bjb, circ_to_ark,
     BJBMuSig2Signer, BJBMuSig2User,
     aggregate_public_keys, aggregate_nonces,
     scalar_mul, point_add, to_affine,
 };
-use bjb_bmusig2::poseidon::{PoseidonHasher, PoseidonEx};
+use bjb_bmusig2::poseidon::PoseidonHasher;
 use bjb_bmusig2::nizk::{self, BJBPoint, BJBPublicInputs, BJBWitness};
 
 #[tokio::main]
@@ -87,12 +87,7 @@ async fn main() {
     // User encrypts and computes challenge
     let (c0, cmsg) = user.encrypt_message(&mut rng, &msg);
     let b = BJBMuSig2User::compute_nonce_coeff(&x_agg, &r1_agg, &r2_agg, &msg);
-    
-    println!("DEBUG: b = {}", b);
-    println!("DEBUG: x_agg = ({}, {})", x_agg.x, x_agg.y);
-    println!("DEBUG: r1_agg = ({}, {})", r1_agg.x, r1_agg.y);
-    println!("DEBUG: r2_agg = ({}, {})", r2_agg.x, r2_agg.y);
-    
+
     // Compute effective R = R1 + b*R2
     // IMPORTANT: r1_agg and r2_agg are in circomlib form, must convert to arkworks for arithmetic
     let b_bjb = bn254_to_bjb(&b);
@@ -104,7 +99,6 @@ async fn main() {
     
     let (c, k_hint) = user.compute_blinded_challenge_with_hint(&x_agg, &_r_eff_affine, &msg);
     println!("Blinded challenge computed");
-    println!("DEBUG: k_hint = {}", k_hint);
 
     // ========================================================================
     // Phase 4: NIZK Proof Generation
@@ -209,28 +203,16 @@ async fn main() {
     let beta_x = scalar_mul(&beta_bjb, &EdwardsProjective::from(circ_to_ark(&x_agg)));
     let r_prime = point_add(&point_add(&r_eff, &alpha_g), &beta_x);
     let r_prime_affine = to_affine(&r_prime);
-    
-    // Debug: print key values
-    println!("DEBUG: alpha = {:?}", alpha);
-    println!("DEBUG: beta = {:?}", beta);
-    println!("DEBUG: s (final) = {:?}", s);
-    println!("DEBUG: r_eff = ({:?}, {:?})", to_affine(&r_eff).x, to_affine(&r_eff).y);
-    println!("DEBUG: r_prime = ({:?}, {:?})", r_prime_affine.x, r_prime_affine.y);
-    
-    // Manual verification
+
+    // Manual verification: check g^s = R' + c'*X
     let hasher = PoseidonHasher::new();
     let c_prime = hasher.hash3(&r_prime_affine.x, &x_agg.x, &msg);
-    println!("DEBUG: c' (recomputed) = {:?}", c_prime);
-    
     let c_prime_bjb = bn254_to_bjb(&c_prime);
     let s_g = scalar_mul(&s, &bjb_bmusig2::protocol::generator());
     let c_x = scalar_mul(&c_prime_bjb, &EdwardsProjective::from(circ_to_ark(&x_agg)));
     let rhs = point_add(&EdwardsProjective::from(circ_to_ark(&r_prime_affine)), &c_x);
-    
-    println!("DEBUG: s*G = ({:?}, {:?})", to_affine(&s_g).x, to_affine(&s_g).y);
-    println!("DEBUG: R' + c'*X = ({:?}, {:?})", to_affine(&rhs).x, to_affine(&rhs).y);
-    println!("DEBUG: Equal = {}", s_g == rhs);
-    
+    assert_eq!(s_g, rhs, "Manual signature verification failed");
+
     // Verify using our verify_signature function
     let sig_valid = bjb_bmusig2::protocol::verify_signature(&x_agg, &r_prime_affine, &s, &msg);
     

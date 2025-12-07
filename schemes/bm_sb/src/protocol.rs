@@ -485,6 +485,8 @@ impl BlindProtocolUser for BMSBUser {
 // ============================================================================
 
 /// Compute BM_SB challenge: c = H_sig(pks, R', m)
+/// Note: Currently unused, but kept for potential single-signer variant
+#[allow(dead_code)]
 fn compute_bmsb_challenge(pubkeys: &[Affine], r_bar: &Projective, msg: &[u8]) -> Fr {
     let mut hasher = Sha256::new();
     hasher.update(b"BM_SB/Challenge");
