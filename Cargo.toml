@@ -2,7 +2,7 @@
 members = [
     "common",
     "schemes/bm_sb",
-    "schemes/concurrent_schnorr",
+    "schemes/bmusig_spartan",
     "schemes/bjb_bmusig2",
     "harness"
 ]

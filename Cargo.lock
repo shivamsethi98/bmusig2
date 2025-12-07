@@ -755,6 +755,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmusig_spartan"
+version = "0.1.0"
+dependencies = [
+ "ark-ec 0.4.1",
+ "ark-ff 0.4.1",
+ "ark-secp256k1",
+ "ark-serialize 0.4.1",
+ "ark-std 0.4.0",
+ "bincode",
+ "circuit_reader",
+ "common",
+ "ff 0.12.1",
+ "merlin",
+ "num-bigint",
+ "num-traits",
+ "poseidon",
+ "rand 0.8.5",
+ "secq256k1",
+ "serde",
+ "sha2",
+ "spartan",
+ "wasmtime",
+]
+
+[[package]]
 name = "bstr"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1016,31 +1041,6 @@ dependencies = [
  "rand 0.8.5",
  "serde",
  "sha2",
-]
-
-[[package]]
-name = "concurrent_schnorr"
-version = "0.1.0"
-dependencies = [
- "ark-ec 0.4.1",
- "ark-ff 0.4.1",
- "ark-secp256k1",
- "ark-serialize 0.4.1",
- "ark-std 0.4.0",
- "bincode",
- "circuit_reader",
- "common",
- "ff 0.12.1",
- "merlin",
- "num-bigint",
- "num-traits",
- "poseidon",
- "rand 0.8.5",
- "secq256k1",
- "serde",
- "sha2",
- "spartan",
- "wasmtime",
 ]
 
 [[package]]
@@ -2382,9 +2382,9 @@ dependencies = [
  "ark-secp256k1",
  "ark-std 0.4.0",
  "bm_sb",
+ "bmusig_spartan",
  "clap 4.5.53",
  "common",
- "concurrent_schnorr",
  "futures",
  "rand 0.8.5",
  "std-semaphore",
