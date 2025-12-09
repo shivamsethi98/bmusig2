@@ -34,7 +34,6 @@ use ark_ec::{AffineRepr, CurveGroup, Group};
 use ark_std::Zero;
 use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
 use sha2::{Digest, Sha256};
-use tiny_keccak::{Keccak, Hasher};
 use rand::rngs::OsRng;
 
 // ============================================================================
@@ -505,7 +504,7 @@ fn compute_bmsb_challenge(pubkeys: &[Affine], r_bar: &Projective, msg: &[u8]) ->
 }
 
 /// Compute per-signer BM_SB challenge: c̄_i = H_sig(K̄, pk_i, R̄, m)
-/// Uses keccak256 with Solidity-compatible abi.encodePacked encoding
+/// Uses SHA256 with Solidity-compatible abi.encodePacked encoding
 fn compute_bmsb_challenge_per_signer(
     all_pubkeys: &[Affine],
     pk_i: &Affine,
@@ -520,36 +519,35 @@ fn compute_bmsb_challenge_per_signer(
     let k_bar_affine = k_bar.into_affine();
     let r_bar_affine = r_bar.into_affine();
     
-    // Use keccak256 with Solidity-compatible encoding
-    // Matches: keccak256(abi.encodePacked("BM_SB/Sig", kBarX, kBarY, pkX, pkY, rBarX, rBarY, message))
-    let mut keccak = Keccak::v256();
+    // Use SHA256 with Solidity-compatible encoding
+    // Matches: sha256(abi.encodePacked("BM_SB/Sig", kBarX, kBarY, pkX, pkY, rBarX, rBarY, message))
+    let mut hasher = Sha256::new();
     
     // Domain separator
-    keccak.update(b"BM_SB/Sig");
+    hasher.update(b"BM_SB/Sig");
     
     // K̄ coordinates (32 bytes each, big-endian)
     let k_bar_x_bytes = fq_to_be_bytes(k_bar_affine.x().expect("K̄ at infinity"));
     let k_bar_y_bytes = fq_to_be_bytes(k_bar_affine.y().expect("K̄ at infinity"));
-    keccak.update(&k_bar_x_bytes);
-    keccak.update(&k_bar_y_bytes);
+    hasher.update(&k_bar_x_bytes);
+    hasher.update(&k_bar_y_bytes);
     
     // pk_i coordinates (32 bytes each, big-endian)
     let pk_x_bytes = fq_to_be_bytes(pk_i.x().expect("pk at infinity"));
     let pk_y_bytes = fq_to_be_bytes(pk_i.y().expect("pk at infinity"));
-    keccak.update(&pk_x_bytes);
-    keccak.update(&pk_y_bytes);
+    hasher.update(&pk_x_bytes);
+    hasher.update(&pk_y_bytes);
     
     // R̄ coordinates (32 bytes each, big-endian)
     let r_bar_x_bytes = fq_to_be_bytes(r_bar_affine.x().expect("R̄ at infinity"));
     let r_bar_y_bytes = fq_to_be_bytes(r_bar_affine.y().expect("R̄ at infinity"));
-    keccak.update(&r_bar_x_bytes);
-    keccak.update(&r_bar_y_bytes);
+    hasher.update(&r_bar_x_bytes);
+    hasher.update(&r_bar_y_bytes);
     
     // Message
-    keccak.update(msg);
+    hasher.update(msg);
     
-    let mut result = [0u8; 32];
-    keccak.finalize(&mut result);
+    let result: [u8; 32] = hasher.finalize().into();
     
     Fr::from_be_bytes_mod_order(&result)
 }

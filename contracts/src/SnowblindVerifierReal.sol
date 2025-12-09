@@ -8,23 +8,34 @@ import "elliptic-curve-solidity/contracts/EllipticCurve.sol";
  * @notice Verifies BM_SB (Snowblind) blind multi-signatures on secp256k1
  * @dev Uses the Witnet elliptic-curve-solidity library for real EC operations
  * 
- * Verification Equation (from CCS'24 paper Figure 2):
+ * ## Role Separation (CCS'24 Paper)
+ * 
+ * - **User**: Computes blinded challenges off-chain, sends to signers
+ * - **Signer**: Signs with blinded challenge, never sees message
+ * - **Verifier (this contract)**: Recomputes unblinded challenges on-chain from public inputs
+ * 
+ * The verifier ALWAYS computes challenges on-chain. Pre-computed challenges are NOT accepted
+ * as this would allow the caller to manipulate verification.
+ * 
+ * ## Verification Equation (from CCS'24 paper Figure 2)
+ * 
  *   g^z̄ · h^ȳ = R̄ · Π(pk_i^{c̄_i + ȳ³})
  * 
  * where:
  *   - g: secp256k1 generator point
- *   - h: secondary generator H = hash_to_curve("BM_SB/GeneratorH") or 2·G
+ *   - h: secondary generator H = 2·G
  *   - z̄: aggregated signature scalar
  *   - ȳ: blinded aggregated y value  
  *   - R̄: blinded aggregate nonce point
  *   - pk_i: public key of signer i
- *   - c̄_i: blinded challenge for signer i (recomputed or provided)
+ *   - c̄_i = H_sig(K̄, pk_i, R̄, m) computed on-chain using SHA256
  * 
- * Gas complexity: O(n) where n = number of signers
- *   - 2 ecMul for left side
- *   - n ecMul + n ecAdd for right side product
- *   - ~6000 gas per ecMul, ~150 gas per ecAdd
- *   - Total: ~12,000 + n * 6,150 gas
+ * ## Gas Complexity
+ * 
+ * O(n) where n = number of signers:
+ *   - 2 ecMul for left side (~600K gas)
+ *   - n ecMul + n ecAdd for right side (~315K gas per signer)
+ *   - Total: ~615,000 + n * 315,000 gas
  */
 contract SnowblindVerifierReal {
     // ========== secp256k1 Curve Parameters ==========
@@ -52,9 +63,6 @@ contract SnowblindVerifierReal {
     // Maximum signers (gas safety)
     uint256 constant MAX_SIGNERS = 100;
 
-    // Events
-    event VerificationResult(bool success, uint256 gasUsed, uint256 numSigners);
-
     // ========== Constructor ==========
     
     constructor() {
@@ -63,63 +71,21 @@ contract SnowblindVerifierReal {
         (HX, HY) = EllipticCurve.ecMul(2, GX, GY, AA, PP);
     }
 
-    // ========== Verification Functions ==========
+    // ========== Verification Function ==========
 
     /**
-     * @notice Verify a Snowblind signature with pre-computed challenges
+     * @notice Verify a Snowblind signature with on-chain challenge computation
+     * @dev Challenges are computed on-chain: c̄_i = SHA256(K̄, pk_i, R̄, m) mod N
      * @param pubKeyXs Array of signer public key X coordinates
      * @param pubKeyYs Array of signer public key Y coordinates
      * @param rBarX Blinded nonce R̄ X coordinate
      * @param rBarY Blinded nonce R̄ Y coordinate
      * @param yBar Blinded aggregated y (ȳ = α·y)
      * @param zBar Aggregated signature (z̄ = r + α³·z + α·b)
-     * @param challenges Array of blinded challenges c̄_i for each signer
-     * @return valid True if signature is valid
-     */
-    function verify(
-        uint256[] calldata pubKeyXs,
-        uint256[] calldata pubKeyYs,
-        uint256 rBarX,
-        uint256 rBarY,
-        uint256 yBar,
-        uint256 zBar,
-        uint256[] calldata challenges
-    ) external view returns (bool valid) {
-        uint256 n = pubKeyXs.length;
-        require(n == pubKeyYs.length && n == challenges.length, "Array length mismatch");
-        require(n > 0 && n <= MAX_SIGNERS, "Invalid signer count");
-        
-        // Compute ȳ³ mod N
-        uint256 yBarCubed = mulmod(mulmod(yBar, yBar, NN), yBar, NN);
-        
-        // Left side: g^z̄ · h^ȳ
-        (uint256 lhsX, uint256 lhsY) = _computeLeftSide(zBar, yBar);
-        
-        // Right side: R̄ · Π(pk_i^{c̄_i + ȳ³})
-        (uint256 rhsX, uint256 rhsY) = _computeRightSide(
-            rBarX, rBarY,
-            pubKeyXs, pubKeyYs,
-            challenges,
-            yBarCubed
-        );
-        
-        // Verify: LHS == RHS
-        return (lhsX == rhsX) && (lhsY == rhsY);
-    }
-
-    /**
-     * @notice Verify with on-chain challenge computation
-     * @dev Computes c̄_i = H_sig(K̄, pk_i, R̄, m) for each signer
-     * @param pubKeyXs Array of signer public key X coordinates
-     * @param pubKeyYs Array of signer public key Y coordinates
-     * @param rBarX Blinded nonce R̄ X coordinate
-     * @param rBarY Blinded nonce R̄ Y coordinate
-     * @param yBar Blinded aggregated y
-     * @param zBar Aggregated signature
      * @param message The signed message
      * @return valid True if signature is valid
      */
-    function verifyWithChallengeComputation(
+    function verify(
         uint256[] calldata pubKeyXs,
         uint256[] calldata pubKeyYs,
         uint256 rBarX,
@@ -142,18 +108,6 @@ contract SnowblindVerifierReal {
             );
         }
         
-        // Compute per-signer challenges: c̄_i = H_sig(K̄, pk_i, R̄, m)
-        uint256[] memory challenges = new uint256[](n);
-        for (uint256 i = 0; i < n; i++) {
-            challenges[i] = uint256(keccak256(abi.encodePacked(
-                "BM_SB/Sig",
-                kBarX, kBarY,
-                pubKeyXs[i], pubKeyYs[i],
-                rBarX, rBarY,
-                message
-            ))) % NN;
-        }
-        
         // Compute ȳ³ mod N
         uint256 yBarCubed = mulmod(mulmod(yBar, yBar, NN), yBar, NN);
         
@@ -161,17 +115,62 @@ contract SnowblindVerifierReal {
         (uint256 lhsX, uint256 lhsY) = _computeLeftSide(zBar, yBar);
         
         // Right side: R̄ · Π(pk_i^{c̄_i + ȳ³})
-        (uint256 rhsX, uint256 rhsY) = _computeRightSideMemory(
-            rBarX, rBarY,
-            pubKeyXs, pubKeyYs,
-            challenges,
-            yBarCubed
-        );
+        // Compute challenges on-chain and accumulate product
+        uint256 rhsX = rBarX;
+        uint256 rhsY = rBarY;
         
+        for (uint256 i = 0; i < n; i++) {
+            // Compute challenge on-chain: c̄_i = SHA256(K̄, pk_i, R̄, m) mod N
+            uint256 challenge = _computeChallenge(
+                kBarX, kBarY,
+                pubKeyXs[i], pubKeyYs[i],
+                rBarX, rBarY,
+                message
+            );
+            
+            // exponent = c̄_i + ȳ³ (mod N)
+            uint256 exponent = addmod(challenge, yBarCubed, NN);
+            
+            // pk_i^exponent
+            (uint256 termX, uint256 termY) = EllipticCurve.ecMul(
+                exponent,
+                pubKeyXs[i],
+                pubKeyYs[i],
+                AA,
+                PP
+            );
+            
+            // Accumulate: RHS = RHS · pk_i^exponent
+            (rhsX, rhsY) = EllipticCurve.ecAdd(rhsX, rhsY, termX, termY, AA, PP);
+        }
+        
+        // Verify: LHS == RHS
         return (lhsX == rhsX) && (lhsY == rhsY);
     }
 
     // ========== Internal Helper Functions ==========
+
+    /**
+     * @notice Compute per-signer challenge using SHA256
+     * @dev c̄_i = SHA256("BM_SB/Sig" || K̄ || pk_i || R̄ || m) mod N
+     */
+    function _computeChallenge(
+        uint256 kBarX,
+        uint256 kBarY,
+        uint256 pkX,
+        uint256 pkY,
+        uint256 rBarX,
+        uint256 rBarY,
+        bytes calldata message
+    ) internal pure returns (uint256) {
+        return uint256(sha256(abi.encodePacked(
+            "BM_SB/Sig",
+            kBarX, kBarY,
+            pkX, pkY,
+            rBarX, rBarY,
+            message
+        ))) % NN;
+    }
 
     /**
      * @notice Compute left side: g^z̄ · h^ȳ
@@ -190,67 +189,6 @@ contract SnowblindVerifierReal {
         (x, y) = EllipticCurve.ecAdd(gzX, gzY, hyX, hyY, AA, PP);
     }
 
-    /**
-     * @notice Compute right side: R̄ · Π(pk_i^{c̄_i + ȳ³}) with calldata challenges
-     */
-    function _computeRightSide(
-        uint256 rBarX,
-        uint256 rBarY,
-        uint256[] calldata pubKeyXs,
-        uint256[] calldata pubKeyYs,
-        uint256[] calldata challenges,
-        uint256 yBarCubed
-    ) internal view returns (uint256 x, uint256 y) {
-        x = rBarX;
-        y = rBarY;
-        
-        for (uint256 i = 0; i < pubKeyXs.length; i++) {
-            // exponent = c̄_i + ȳ³ (mod N)
-            uint256 exponent = addmod(challenges[i], yBarCubed, NN);
-            
-            // pk_i^exponent
-            (uint256 termX, uint256 termY) = EllipticCurve.ecMul(
-                exponent,
-                pubKeyXs[i],
-                pubKeyYs[i],
-                AA,
-                PP
-            );
-            
-            // Accumulate: result = result · pk_i^exponent
-            (x, y) = EllipticCurve.ecAdd(x, y, termX, termY, AA, PP);
-        }
-    }
-
-    /**
-     * @notice Compute right side with memory challenges array
-     */
-    function _computeRightSideMemory(
-        uint256 rBarX,
-        uint256 rBarY,
-        uint256[] calldata pubKeyXs,
-        uint256[] calldata pubKeyYs,
-        uint256[] memory challenges,
-        uint256 yBarCubed
-    ) internal view returns (uint256 x, uint256 y) {
-        x = rBarX;
-        y = rBarY;
-        
-        for (uint256 i = 0; i < pubKeyXs.length; i++) {
-            uint256 exponent = addmod(challenges[i], yBarCubed, NN);
-            
-            (uint256 termX, uint256 termY) = EllipticCurve.ecMul(
-                exponent,
-                pubKeyXs[i],
-                pubKeyYs[i],
-                AA,
-                PP
-            );
-            
-            (x, y) = EllipticCurve.ecAdd(x, y, termX, termY, AA, PP);
-        }
-    }
-
     // ========== Gas Estimation ==========
 
     /**
@@ -267,10 +205,6 @@ contract SnowblindVerifierReal {
         // Right side: n ecMul + n ecAdd = n * (300,000 + 15,000) = n * 315,000 gas
         // 
         // Total: ~615,000 + n * 315,000 gas
-        // 
-        // WARNING: This is very expensive compared to native precompiles!
-        // BN254 ecMul precompile: 6,000 gas
-        // secp256k1 pure Solidity ecMul: ~300,000 gas (50x more expensive)
         
         uint256 ecMulGas = 300000;
         uint256 ecAddGas = 15000;

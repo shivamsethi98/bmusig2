@@ -2,11 +2,8 @@
 //
 // This crate implements the BMuSig2 protocol with Spartan NIZK proofs.
 
-pub mod mock_zk;
 pub mod nizk;
 pub mod protocol;
-pub mod signer;
-pub mod user;
 pub mod witness;
 
 // Re-export main types

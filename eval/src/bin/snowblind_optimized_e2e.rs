@@ -15,7 +15,7 @@ use ethers::signers::{LocalWallet, Signer};
 use ethers::middleware::SignerMiddleware;
 use ethers::types::{Bytes, U256};
 use ethers::contract::abigen;
-use tiny_keccak::{Keccak, Hasher};
+use sha2::{Sha256, Digest};
 use std::sync::Arc;
 use std::process::{Command, Child, Stdio};
 use std::time::Duration;
@@ -24,12 +24,11 @@ use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
 use bm_sb::{BMSBUser, BMSBSigner, create_signer_set};
 use bm_sb::ark_types::{Affine, Fr, CanonicalSerialize, CanonicalDeserialize, AffineRepr, CurveGroup, Projective, PrimeField, Group, Zero};
 
-// Original verifier ABI
+// Original verifier ABI (challenges computed on-chain)
 abigen!(
     SnowblindVerifierReal,
     r#"[
-        function verify(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, uint256[] calldata challenges) external view returns (bool valid)
-        function verifyWithChallengeComputation(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, bytes calldata message) external view returns (bool valid)
+        function verify(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, bytes calldata message) external view returns (bool valid)
     ]"#
 );
 
@@ -37,8 +36,7 @@ abigen!(
 abigen!(
     SnowblindVerifierOptimized,
     r#"[
-        function verify(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, uint256[] calldata challenges, uint256[2] calldata gzWitness, uint256[2] calldata hyWitness, uint256[] calldata pkExpWitnessesX, uint256[] calldata pkExpWitnessesY) external view returns (bool valid)
-        function estimateGas(uint256 n) external pure returns (uint256)
+        function verify(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, bytes calldata message, uint256[2] calldata gzWitness, uint256[2] calldata hyWitness, uint256[] calldata pkExpWitnessesX, uint256[] calldata pkExpWitnessesY) external view returns (bool valid)
         function getGeneratorH() external view returns (uint256, uint256)
     ]"#
 );
@@ -106,8 +104,8 @@ fn fq_to_be_bytes(fq: &ark_secp256k1::Fq) -> [u8; 32] {
     arr
 }
 
-/// Compute per-signer challenge: c̄_i = H_sig(K̄, pk_i, R̄, m)
-/// Matches the Solidity implementation
+/// Compute per-signer challenge: c̄_i = SHA256(K̄, pk_i, R̄, m) mod N
+/// Matches the Solidity implementation using SHA256 precompile
 fn compute_challenge_per_signer(
     all_pubkeys: &[Affine],
     pk_i: &Affine,
@@ -122,20 +120,19 @@ fn compute_challenge_per_signer(
     let k_bar_affine = k_bar.into_affine();
     let r_bar_affine = r_bar.into_affine();
     
-    // keccak256(abi.encodePacked("BM_SB/Sig", kBarX, kBarY, pkX, pkY, rBarX, rBarY, message))
-    let mut keccak = Keccak::v256();
+    // sha256(abi.encodePacked("BM_SB/Sig", kBarX, kBarY, pkX, pkY, rBarX, rBarY, message))
+    let mut hasher = Sha256::new();
     
-    keccak.update(b"BM_SB/Sig");
-    keccak.update(&fq_to_be_bytes(k_bar_affine.x().unwrap()));
-    keccak.update(&fq_to_be_bytes(k_bar_affine.y().unwrap()));
-    keccak.update(&fq_to_be_bytes(pk_i.x().unwrap()));
-    keccak.update(&fq_to_be_bytes(pk_i.y().unwrap()));
-    keccak.update(&fq_to_be_bytes(r_bar_affine.x().unwrap()));
-    keccak.update(&fq_to_be_bytes(r_bar_affine.y().unwrap()));
-    keccak.update(msg);
+    hasher.update(b"BM_SB/Sig");
+    hasher.update(&fq_to_be_bytes(k_bar_affine.x().unwrap()));
+    hasher.update(&fq_to_be_bytes(k_bar_affine.y().unwrap()));
+    hasher.update(&fq_to_be_bytes(pk_i.x().unwrap()));
+    hasher.update(&fq_to_be_bytes(pk_i.y().unwrap()));
+    hasher.update(&fq_to_be_bytes(r_bar_affine.x().unwrap()));
+    hasher.update(&fq_to_be_bytes(r_bar_affine.y().unwrap()));
+    hasher.update(msg);
     
-    let mut result = [0u8; 32];
-    keccak.finalize(&mut result);
+    let result: [u8; 32] = hasher.finalize().into();
     Fr::from_be_bytes_mod_order(&result)
 }
 
@@ -219,15 +216,14 @@ async fn main() -> anyhow::Result<()> {
     // Compute ȳ³
     let y_bar_cubed = y_bar * y_bar * y_bar;
     
-    // Compute per-signer challenges and witnesses
-    let mut challenges: Vec<U256> = Vec::new();
+    // Compute per-signer witnesses for optimized verifier
+    // (challenges are computed on-chain by both verifiers)
     let mut pk_exp_witnesses_x: Vec<U256> = Vec::new();
     let mut pk_exp_witnesses_y: Vec<U256> = Vec::new();
     
     for pk in &pubkeys {
-        // c̄_i = H_sig(K̄, pk_i, R̄, m)
+        // c̄_i = SHA256(K̄, pk_i, R̄, m) mod N
         let c_bar_i = compute_challenge_per_signer(&pubkeys, pk, &r_bar, message);
-        challenges.push(fr_to_u256(&c_bar_i));
         
         // exponent = c̄_i + ȳ³
         let exponent = c_bar_i + y_bar_cubed;
@@ -295,6 +291,8 @@ async fn main() -> anyhow::Result<()> {
     
     let original_contract = SnowblindVerifierReal::new(original_addr, client.clone());
     
+    let message_bytes_original = Bytes::from(message.to_vec());
+    
     let result = original_contract.verify(
         pk_xs.clone(),
         pk_ys.clone(),
@@ -302,7 +300,7 @@ async fn main() -> anyhow::Result<()> {
         r_bar_y,
         y_bar_u256,
         z_bar_u256,
-        challenges.clone(),
+        message_bytes_original.clone(),
     ).call().await;
     println!("   Static call result: {:?}", result);
     
@@ -313,7 +311,7 @@ async fn main() -> anyhow::Result<()> {
         r_bar_y,
         y_bar_u256,
         z_bar_u256,
-        challenges.clone(),
+        message_bytes_original.clone(),
     );
     let pending = call.send().await?;
     let receipt = pending.await?.ok_or_else(|| anyhow::anyhow!("No receipt"))?;
@@ -325,6 +323,8 @@ async fn main() -> anyhow::Result<()> {
     
     let optimized_contract = SnowblindVerifierOptimized::new(optimized_addr, client.clone());
     
+    let message_bytes = Bytes::from(message.to_vec());
+    
     let result = optimized_contract.verify(
         pk_xs.clone(),
         pk_ys.clone(),
@@ -332,7 +332,7 @@ async fn main() -> anyhow::Result<()> {
         r_bar_y,
         y_bar_u256,
         z_bar_u256,
-        challenges.clone(),
+        message_bytes.clone(),
         [gz_x, gz_y],
         [hy_x, hy_y],
         pk_exp_witnesses_x.clone(),
@@ -347,7 +347,7 @@ async fn main() -> anyhow::Result<()> {
         r_bar_y,
         y_bar_u256,
         z_bar_u256,
-        challenges.clone(),
+        message_bytes.clone(),
         [gz_x, gz_y],
         [hy_x, hy_y],
         pk_exp_witnesses_x.clone(),

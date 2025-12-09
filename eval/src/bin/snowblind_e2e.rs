@@ -23,8 +23,7 @@ use bm_sb::ark_types::{Affine, Fr, CanonicalSerialize, CanonicalDeserialize, Aff
 abigen!(
     SnowblindVerifier,
     r#"[
-        function verify(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, uint256[] calldata challenges) external view returns (bool valid)
-        function verifyWithChallengeComputation(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, bytes calldata message) external view returns (bool valid)
+        function verify(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, bytes calldata message) external view returns (bool valid)
     ]"#
 );
 
@@ -178,10 +177,15 @@ async fn main() -> anyhow::Result<()> {
     
     let client = Arc::new(SignerMiddleware::new(provider.clone(), wallet));
     
+    // Get workspace root for contract paths
+    let workspace_root = std::env::current_dir()?
+        .to_string_lossy()
+        .to_string();
+    
     // Read and deploy contract bytecode
-    let contract_json = std::fs::read_to_string(
-        "../contracts/out/SnowblindVerifierReal.sol/SnowblindVerifierReal.json"
-    )?;
+    let contract_path = format!("{}/contracts/out/SnowblindVerifierReal.sol/SnowblindVerifierReal.json", workspace_root);
+    let contract_json = std::fs::read_to_string(&contract_path)
+        .map_err(|e| anyhow::anyhow!("Failed to read contract at {}: {}", contract_path, e))?;
     let bytecode = extract_bytecode(&contract_json)?;
     println!("   Contract bytecode: {} bytes", bytecode.len());
     
@@ -202,7 +206,7 @@ async fn main() -> anyhow::Result<()> {
     let contract = SnowblindVerifier::new(contract_addr, client.clone());
     
     // First do a static call to check if it would succeed
-    let result = contract.verify_with_challenge_computation(
+    let result = contract.verify(
         pk_xs.clone(),
         pk_ys.clone(),
         r_bar_x,
@@ -215,7 +219,7 @@ async fn main() -> anyhow::Result<()> {
     println!("   Static call result: {:?}", result);
     
     // Now send as transaction to measure gas
-    let call = contract.verify_with_challenge_computation(
+    let call = contract.verify(
         pk_xs.clone(),
         pk_ys.clone(),
         r_bar_x,
