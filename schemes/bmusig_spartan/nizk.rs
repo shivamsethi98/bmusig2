@@ -293,7 +293,7 @@ pub fn ark_point_to_bytes(p: &ark_secp256k1::Affine) -> ([u8; 32], [u8; 32]) {
     let mut y_bytes = [0u8; 32];
     
     if let Some(x_val) = x {
-        let x_big = (*x_val).into_bigint();
+        let x_big = x_val.into_bigint();
         for (i, limb) in x_big.0.iter().enumerate() {
             let limb_bytes = limb.to_le_bytes();
             x_bytes[i*8..(i+1)*8].copy_from_slice(&limb_bytes);
@@ -301,7 +301,7 @@ pub fn ark_point_to_bytes(p: &ark_secp256k1::Affine) -> ([u8; 32], [u8; 32]) {
     }
     
     if let Some(y_val) = y {
-        let y_big = (*y_val).into_bigint();
+        let y_big = y_val.into_bigint();
         for (i, limb) in y_big.0.iter().enumerate() {
             let limb_bytes = limb.to_le_bytes();
             y_bytes[i*8..(i+1)*8].copy_from_slice(&limb_bytes);

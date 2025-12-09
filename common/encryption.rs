@@ -1,5 +1,5 @@
 use ark_secp256k1::{Affine, Fr, Projective};
-use ark_ec::{CurveGroup, Group};
+use ark_ec::{CurveGroup, PrimeGroup};
 use ark_serialize::CanonicalSerialize;
 use sha2::{Digest, Sha256};
 use std::ops::Mul;

@@ -12,7 +12,7 @@ pub mod ark_types {
     pub use ark_secp256k1::{Fr, Projective, Affine};
     pub use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
     pub use ark_ff::PrimeField;
-    pub use ark_ec::{AffineRepr, CurveGroup, Group};
+    pub use ark_ec::{AffineRepr, CurveGroup, PrimeGroup};
     pub use ark_std::Zero;
 }
 
@@ -20,7 +20,7 @@ pub mod ark_types {
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
 use ark_secp256k1::{Fr, Projective, Affine};
 use ark_ff::UniformRand;
-use ark_ec::Group;
+use ark_ec::PrimeGroup;
 use ark_std::Zero;
 use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
 use rand::rngs::OsRng;
@@ -61,7 +61,7 @@ impl BlindProtocolSigner for SnowblindSigner {
         let mut rng = OsRng;
         let g = Projective::generator();
         // We use a secondary generator 'h' for Snowblind commitments
-        let h = Projective::generator().double(); 
+        let h = Projective::generator() * Fr::from(2u64); 
 
         match msg {
             // Round 1: Signer generates commitments (A, B)
