@@ -27,8 +27,7 @@ abigen!(
 abigen!(
     SnowblindVerifier,
     r#"[
-        function verify(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, uint256[] calldata challenges) external view returns (bool valid)
-        function verifyWithMessage(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, bytes calldata message) external view returns (bool valid)
+        function verify(uint256[] calldata pubKeyXs, uint256[] calldata pubKeyYs, uint256 rBarX, uint256 rBarY, uint256 yBar, uint256 zBar, bytes calldata message) external view returns (bool valid)
     ]"#
 );
 
@@ -209,54 +208,8 @@ impl OnChainVerifier {
     }
     
     /// Verify Snowblind signature on-chain, get actual gas from receipt
+    /// Challenges are computed on-chain by the verifier
     pub async fn verify_snowblind(
-        &self,
-        pubkey_xs: Vec<U256>,
-        pubkey_ys: Vec<U256>,
-        r_bar_x: U256,
-        r_bar_y: U256,
-        y_bar: U256,
-        z_bar: U256,
-        challenges: Vec<U256>,
-    ) -> anyhow::Result<OnChainResult> {
-        let addr = self.snowblind_addr
-            .ok_or_else(|| anyhow::anyhow!("Snowblind verifier not deployed"))?;
-        
-        let contract = SnowblindVerifier::new(addr, self.client.clone());
-        
-        let call = contract.verify(
-            pubkey_xs.clone(),
-            pubkey_ys.clone(),
-            r_bar_x,
-            r_bar_y,
-            y_bar,
-            z_bar,
-            challenges.clone(),
-        );
-        
-        let pending = call.send().await?;
-        let receipt = pending.await?
-            .ok_or_else(|| anyhow::anyhow!("No receipt"))?;
-        
-        let result = contract.verify(
-            pubkey_xs,
-            pubkey_ys,
-            r_bar_x,
-            r_bar_y,
-            y_bar,
-            z_bar,
-            challenges,
-        ).call().await?;
-        
-        Ok(OnChainResult {
-            success: result,
-            gas_used: receipt.gas_used.unwrap_or_default().as_u64(),
-            tx_hash: receipt.transaction_hash,
-        })
-    }
-    
-    /// Verify Snowblind with message (auto-computed challenges)
-    pub async fn verify_snowblind_with_message(
         &self,
         pubkey_xs: Vec<U256>,
         pubkey_ys: Vec<U256>,
@@ -271,7 +224,7 @@ impl OnChainVerifier {
         
         let contract = SnowblindVerifier::new(addr, self.client.clone());
         
-        let call = contract.verify_with_message(
+        let call = contract.verify(
             pubkey_xs.clone(),
             pubkey_ys.clone(),
             r_bar_x,
@@ -285,7 +238,7 @@ impl OnChainVerifier {
         let receipt = pending.await?
             .ok_or_else(|| anyhow::anyhow!("No receipt"))?;
         
-        let result = contract.verify_with_message(
+        let result = contract.verify(
             pubkey_xs,
             pubkey_ys,
             r_bar_x,
