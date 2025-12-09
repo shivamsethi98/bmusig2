@@ -30,7 +30,7 @@
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
 use ark_secp256k1::{Fr, Projective, Affine, Fq};
 use ark_ff::{PrimeField, UniformRand, Field, BigInteger};
-use ark_ec::{AffineRepr, CurveGroup, Group};
+use ark_ec::{AffineRepr, CurveGroup, PrimeGroup};
 use ark_std::Zero;
 use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
 use sha2::{Digest, Sha256};
@@ -57,8 +57,8 @@ fn ark_from_bytes<T: CanonicalDeserialize>(data: &[u8]) -> T {
 /// Get the secondary generator H (deterministically derived from G)
 fn get_generator_h() -> Projective {
     // H = hash_to_curve("BM_SB/GeneratorH")
-    // For simplicity, we use G.double() but in production use proper hash-to-curve
-    Projective::generator().double()
+    // For simplicity, we use G * 2 but in production use proper hash-to-curve
+    Projective::generator() * Fr::from(2u64)
 }
 
 // ============================================================================
@@ -527,20 +527,20 @@ fn compute_bmsb_challenge_per_signer(
     hasher.update(b"BM_SB/Sig");
     
     // K̄ coordinates (32 bytes each, big-endian)
-    let k_bar_x_bytes = fq_to_be_bytes(k_bar_affine.x().expect("K̄ at infinity"));
-    let k_bar_y_bytes = fq_to_be_bytes(k_bar_affine.y().expect("K̄ at infinity"));
+    let k_bar_x_bytes = fq_to_be_bytes(&k_bar_affine.x().expect("K̄ at infinity"));
+    let k_bar_y_bytes = fq_to_be_bytes(&k_bar_affine.y().expect("K̄ at infinity"));
     hasher.update(&k_bar_x_bytes);
     hasher.update(&k_bar_y_bytes);
     
     // pk_i coordinates (32 bytes each, big-endian)
-    let pk_x_bytes = fq_to_be_bytes(pk_i.x().expect("pk at infinity"));
-    let pk_y_bytes = fq_to_be_bytes(pk_i.y().expect("pk at infinity"));
+    let pk_x_bytes = fq_to_be_bytes(&pk_i.x().expect("pk at infinity"));
+    let pk_y_bytes = fq_to_be_bytes(&pk_i.y().expect("pk at infinity"));
     hasher.update(&pk_x_bytes);
     hasher.update(&pk_y_bytes);
     
     // R̄ coordinates (32 bytes each, big-endian)
-    let r_bar_x_bytes = fq_to_be_bytes(r_bar_affine.x().expect("R̄ at infinity"));
-    let r_bar_y_bytes = fq_to_be_bytes(r_bar_affine.y().expect("R̄ at infinity"));
+    let r_bar_x_bytes = fq_to_be_bytes(&r_bar_affine.x().expect("R̄ at infinity"));
+    let r_bar_y_bytes = fq_to_be_bytes(&r_bar_affine.y().expect("R̄ at infinity"));
     hasher.update(&r_bar_x_bytes);
     hasher.update(&r_bar_y_bytes);
     

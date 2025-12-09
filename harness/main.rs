@@ -8,7 +8,7 @@ use bmusig_spartan::nizk;
 use bm_sb::protocol::{BMSBSigner, BMSBUser};
 use ark_secp256k1::{Fr, Affine, Projective};
 use ark_std::UniformRand;
-use ark_ec::{Group, CurveGroup};
+use ark_ec::{PrimeGroup, CurveGroup};
 use rand::rngs::OsRng;
 
 #[derive(Parser)]

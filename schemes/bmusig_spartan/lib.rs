@@ -19,7 +19,7 @@ pub use nizk::{
 pub mod ark_types {
     pub use ark_secp256k1::{Affine, Fr, Projective, Fq, Config};
     pub use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
-    pub use ark_ec::{AffineRepr, CurveGroup, Group};
+    pub use ark_ec::{AffineRepr, CurveGroup, PrimeGroup};
     pub use ark_ff::{PrimeField, UniformRand, Field};
     pub use ark_std::Zero;
 }

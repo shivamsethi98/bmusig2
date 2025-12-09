@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
 use bm_sb::{BMSBUser, BMSBSigner, create_signer_set};
-use bm_sb::ark_types::{Affine, Fr, CanonicalSerialize, CanonicalDeserialize, AffineRepr, CurveGroup, Projective, PrimeField, Group, Zero};
+use bm_sb::ark_types::{Affine, Fr, CanonicalSerialize, CanonicalDeserialize, AffineRepr, CurveGroup, Projective, PrimeField, PrimeGroup, Zero};
 
 // Original verifier ABI (challenges computed on-chain)
 abigen!(
@@ -91,7 +91,7 @@ fn point_to_u256(point: &Affine) -> (U256, U256) {
 
 /// Get H = 2*G (secondary generator)
 fn get_generator_h() -> Projective {
-    Projective::generator().double()
+    Projective::generator() * Fr::from(2u64)
 }
 
 /// Convert Fq field element to big-endian bytes
@@ -124,12 +124,12 @@ fn compute_challenge_per_signer(
     let mut hasher = Sha256::new();
     
     hasher.update(b"BM_SB/Sig");
-    hasher.update(&fq_to_be_bytes(k_bar_affine.x().unwrap()));
-    hasher.update(&fq_to_be_bytes(k_bar_affine.y().unwrap()));
-    hasher.update(&fq_to_be_bytes(pk_i.x().unwrap()));
-    hasher.update(&fq_to_be_bytes(pk_i.y().unwrap()));
-    hasher.update(&fq_to_be_bytes(r_bar_affine.x().unwrap()));
-    hasher.update(&fq_to_be_bytes(r_bar_affine.y().unwrap()));
+    hasher.update(&fq_to_be_bytes(&k_bar_affine.x().unwrap()));
+    hasher.update(&fq_to_be_bytes(&k_bar_affine.y().unwrap()));
+    hasher.update(&fq_to_be_bytes(&pk_i.x().unwrap()));
+    hasher.update(&fq_to_be_bytes(&pk_i.y().unwrap()));
+    hasher.update(&fq_to_be_bytes(&r_bar_affine.x().unwrap()));
+    hasher.update(&fq_to_be_bytes(&r_bar_affine.y().unwrap()));
     hasher.update(msg);
     
     let result: [u8; 32] = hasher.finalize().into();

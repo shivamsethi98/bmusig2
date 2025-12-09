@@ -18,7 +18,7 @@ use crate::nizk::{self, ark_point_to_bytes, BMuSig2Proof, BMuSig2PublicInputs, B
 
 use ark_secp256k1::{Affine, Fr, Projective};
 use ark_ff::{PrimeField, UniformRand};
-use ark_ec::{AffineRepr, CurveGroup, Group};
+use ark_ec::{AffineRepr, CurveGroup, PrimeGroup};
 use ark_std::Zero;
 use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
 use sha2::{Digest, Sha256};
@@ -573,12 +573,12 @@ fn compute_nonce_coef(
     let r2 = r2_agg.into_affine();
     
     // Get coordinates as little-endian bytes and convert to secq256k1 field elements
-    let x_x = bytes_to_secq_fe(&coord_to_le_bytes(x.x().unwrap()));
-    let x_y = bytes_to_secq_fe(&coord_to_le_bytes(x.y().unwrap()));
-    let r1_x = bytes_to_secq_fe(&coord_to_le_bytes(r1.x().unwrap()));
-    let r1_y = bytes_to_secq_fe(&coord_to_le_bytes(r1.y().unwrap()));
-    let r2_x = bytes_to_secq_fe(&coord_to_le_bytes(r2.x().unwrap()));
-    let r2_y = bytes_to_secq_fe(&coord_to_le_bytes(r2.y().unwrap()));
+    let x_x = bytes_to_secq_fe(&coord_to_le_bytes(&x.x().unwrap()));
+    let x_y = bytes_to_secq_fe(&coord_to_le_bytes(&x.y().unwrap()));
+    let r1_x = bytes_to_secq_fe(&coord_to_le_bytes(&r1.x().unwrap()));
+    let r1_y = bytes_to_secq_fe(&coord_to_le_bytes(&r1.y().unwrap()));
+    let r2_x = bytes_to_secq_fe(&coord_to_le_bytes(&r2.x().unwrap()));
+    let r2_y = bytes_to_secq_fe(&coord_to_le_bytes(&r2.y().unwrap()));
     let msg_fe = bytes_to_secq_fe(msg_hash);
     
     // DEBUG: Print inputs to Poseidon sponge

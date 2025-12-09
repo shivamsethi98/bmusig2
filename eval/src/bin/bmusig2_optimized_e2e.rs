@@ -337,7 +337,7 @@ async fn main() -> anyhow::Result<()> {
     // Compute challenge c' using circuit-compatible method
     let r_prime_x_fq = r_prime_affine.x().unwrap();
     let x_agg_x_fq = x_agg_affine.x().unwrap();
-    let c_prime = compute_circuit_challenge(r_prime_x_fq, x_agg_x_fq, &msg_hash);
+    let c_prime = compute_circuit_challenge(&r_prime_x_fq, &x_agg_x_fq, &msg_hash);
     
     // Compute witness: s' * G (using circuit generator)
     let g = circuit_generator();

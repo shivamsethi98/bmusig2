@@ -11,17 +11,17 @@ path = "lib.rs"
 async-trait = "0.1"
 
 # Serialization
-serde = { version = "1.0", features = ["derive"] }
-bincode = "1.3"
+serde = { workspace = true }
+bincode = { workspace = true }
 
 # Cryptography Primitives (Arkworks)
-ark-ff = "0.4.0"
-ark-ec = "0.4.0"
-ark-std = "0.4.0"
-ark-secp256k1 = "0.4.0"  # CRITICAL: The curve for signatures
-ark-serialize = "0.4.0"
+ark-ff = { workspace = true }
+ark-ec = { workspace = true }
+ark-std = { workspace = true }
+ark-secp256k1 = { workspace = true }
+ark-serialize = { workspace = true }
 
 # Hashing
-sha2 = "0.10"
+sha2 = { workspace = true }
 digest = "0.10"
-rand = "0.8"
+rand = { workspace = true }

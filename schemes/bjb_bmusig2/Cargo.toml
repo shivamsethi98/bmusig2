@@ -22,32 +22,32 @@ ark-serialize = "0.5.0"       # Serialization
 # ============================================================================
 # 2. Proof System (Groth16)
 # ============================================================================
-ark-groth16 = "0.5.0"         # Prover/Verifier
-ark-snark = "0.5.0"           # SNARK traits
-ark-relations = "0.5.0"       # Constraint system definitions
-ark-crypto-primitives = { version = "0.5.0", features = ["sponge"] } # For internal use
-light-poseidon = "0.4.0"      # Circomlib-compatible Poseidon hash
+ark-groth16 = { workspace = true }
+ark-snark = { workspace = true }
+ark-relations = { workspace = true }
+ark-crypto-primitives = { workspace = true, features = ["sponge"] }
+light-poseidon = { workspace = true }
 
 # ============================================================================
 # 3. Bridge (Connects Rust to .wasm/.r1cs files)
 # ============================================================================
-ark-circom = "0.5.0"          # Reads .r1cs and .wasm files from circom (updated for Rust 1.91+)
+ark-circom = { workspace = true }
 
 # ============================================================================
 # 4. Parallelization (For speed)
 # ============================================================================
-rayon = "1.7"                 # Automatic multi-threading
+rayon = { workspace = true }
 
 # ============================================================================
 # Utils
 # ============================================================================
-num-bigint = { version = "0.4", default-features = false }
-num-traits = "0.2"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-bincode = "1.3"
-rand = "0.8"
-hex = "0.4"
+num-bigint = { workspace = true, default-features = false }
+num-traits = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+bincode = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }
 thiserror = "1.0"
 once_cell = "1.18"            # Lazy static initialization
 lazy_static = "1.4"           # For Poseidon constants
