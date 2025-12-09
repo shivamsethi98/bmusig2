@@ -52,6 +52,7 @@ clap = { version = "4.4", features = ["derive"] }
 rand = "0.8"
 anyhow = "1.0"
 sha2 = "0.10"
+tiny-keccak = { version = "2.0", features = ["keccak"] }
 
 # Ethers for on-chain interactions (same as ui.rs reference)
 ethers = { version = "2.0", features = ["ws", "rustls"] }

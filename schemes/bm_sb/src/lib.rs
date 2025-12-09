@@ -12,7 +12,8 @@ pub mod ark_types {
     pub use ark_secp256k1::{Fr, Projective, Affine};
     pub use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
     pub use ark_ff::PrimeField;
-    pub use ark_ec::{AffineRepr, CurveGroup};
+    pub use ark_ec::{AffineRepr, CurveGroup, Group};
+    pub use ark_std::Zero;
 }
 
 // Legacy stubs (kept for backward compatibility, will be removed)
