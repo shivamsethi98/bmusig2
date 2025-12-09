@@ -9,7 +9,6 @@ use chrono::Utc;
 
 use crate::config::{BenchmarkConfig, SchemeType, TrialResult, AggregatedResult};
 use crate::schemes::{EvaluatedScheme, bjb_adapter::BJBMuSig2Eval, snowblind_adapter::SnowblindEval};
-use crate::gas::{estimate_bmusig2_gas, estimate_snowblind_gas};
 use crate::output::{write_trials_csv, write_aggregated_csv, print_summary, print_progress, print_complete};
 
 /// Main benchmark runner
@@ -97,14 +96,9 @@ impl BenchmarkRunner {
                 };
                 
                 // Get gas estimate
-                let gas = if self.config.measure_gas {
-                    match scheme_type {
-                        SchemeType::BJBMuSig2 => estimate_bmusig2_gas(num_signers),
-                        SchemeType::Snowblind => estimate_snowblind_gas(num_signers),
-                    }
-                } else {
-                    0
-                };
+                // Gas measurement is handled separately via onchain module with real tx receipts
+                // Set to 0 here - actual gas will be measured via OnChainVerifier::verify_*
+                let gas = 0u64;
                 
                 let result = TrialResult {
                     scheme: scheme.name().to_string(),

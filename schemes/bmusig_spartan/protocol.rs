@@ -456,12 +456,50 @@ impl BlindProtocolUser for BMuSig2User {
     fn finalize(&self) -> Result<Vec<u8>, String> {
         let state = self.state.as_ref().ok_or("No state available")?;
         
+        // Compute message hash from witness data (same as circuit does)
+        let msg_hash = compute_sha256_witness(&state.witness_data);
+        
+        // Verify the final signature before returning
+        if !verify_schnorr_signature(
+            &state.r_prime,
+            &state.s_final,
+            &state.agg_pubkey,
+            &msg_hash,
+        ) {
+            return Err("Final Schnorr signature verification failed".into());
+        }
+        
         // Return serialized signature (R', s')
         let mut sig = ark_to_bytes(&state.r_prime);
         sig.extend(ark_to_bytes(&state.s_final));
         
         Ok(sig)
     }
+}
+
+// ============================================================================
+// Signature Verification
+// ============================================================================
+
+/// Verify a Schnorr signature (R', s') on aggregated public key X_agg
+/// Checks: s' * G == R' + c' * X_agg
+/// where c' = H(R'.x || X_agg.x || msg_hash) using circuit-compatible hash
+pub fn verify_schnorr_signature(
+    r_prime: &Projective,
+    s_prime: &Fr,
+    x_agg: &Projective,
+    msg_hash: &[u8; 32],
+) -> bool {
+    let g = circuit_generator();
+    
+    // Compute challenge c' using the same method as the circuit
+    let c_prime = compute_challenge_circuit(r_prime, x_agg, msg_hash);
+    
+    // Verify: s' * G == R' + c' * X_agg
+    let lhs = g * s_prime;           // s' * G
+    let rhs = *r_prime + (*x_agg * c_prime);  // R' + c' * X_agg
+    
+    lhs == rhs
 }
 
 // ============================================================================
@@ -741,7 +779,7 @@ fn build_public_inputs(state: &BMuSig2UserState, c_blinded: Fr) -> BMuSig2Public
 /// 
 /// This function returns the 32-byte value that, when interpreted as a 
 /// little-endian field element, equals the circuit's msg output.
-fn compute_sha256_witness(witness: &[[u8; 32]; 8]) -> [u8; 32] {
+pub fn compute_sha256_witness(witness: &[[u8; 32]; 8]) -> [u8; 32] {
     use num_bigint::BigUint;
     use num_traits::Zero;
     
@@ -804,6 +842,24 @@ fn compute_sha256_witness(witness: &[[u8; 32]; 8]) -> [u8; 32] {
     let len = msg_bytes_le.len().min(32);
     out[..len].copy_from_slice(&msg_bytes_le[..len]);
     out
+}
+
+/// Convert a message to witness_data format
+/// This pads/truncates the message to 256 bytes (8 x 32-byte chunks)
+/// which is the format the circuit expects
+pub fn compute_witness_data(message: &[u8]) -> [[u8; 32]; 8] {
+    let mut witness_data = [[0u8; 32]; 8];
+    for (i, b) in message.iter().enumerate().take(256) {
+        witness_data[i / 32][i % 32] = *b;
+    }
+    witness_data
+}
+
+/// Compute the msg_hash from a raw message
+/// This is the combined function that converts message -> witness_data -> SHA256 hash
+pub fn compute_msg_hash(message: &[u8]) -> [u8; 32] {
+    let witness_data = compute_witness_data(message);
+    compute_sha256_witness(&witness_data)
 }
 
 /// Convert bytes to secq256k1 field element
@@ -1384,5 +1440,54 @@ mod tests {
         println!("Avg SIGNER time (verify+sign): {:?}", avg_signer_time);
         println!("Total protocol time:         {:?}", init_time + total_user_time + avg_signer_time * 3);
         println!("================================\n");
+    }
+
+    #[test]
+    fn test_verify_schnorr_signature() {
+        // Test the verify_schnorr_signature function directly
+        // by creating a simple Schnorr signature and verifying it
+        use ark_ff::UniformRand;
+        
+        let mut rng = OsRng;
+        let g = circuit_generator();
+        
+        // Generate random keypair
+        let sk = Fr::rand(&mut rng);
+        let pk: Projective = g * sk;
+        
+        // Random message hash (simulating output of compute_sha256_witness)
+        let mut msg_hash = [0u8; 32];
+        for i in 0..32 {
+            msg_hash[i] = rand::random();
+        }
+        
+        // Generate a random nonce
+        let k = Fr::rand(&mut rng);
+        let r_point: Projective = g * k;
+        
+        // Compute challenge using the circuit-compatible method
+        let c = compute_challenge_circuit(&r_point, &pk, &msg_hash);
+        
+        // Compute signature: s = k + c * sk
+        let s = k + c * sk;
+        
+        // Verify using our function
+        let valid = verify_schnorr_signature(&r_point, &s, &pk, &msg_hash);
+        
+        assert!(valid, "Basic Schnorr signature verification should pass");
+        println!("✅ Basic Schnorr signature verification passed");
+        
+        // Test with wrong message - should fail
+        let mut wrong_msg = msg_hash;
+        wrong_msg[0] ^= 0xFF;
+        let invalid = verify_schnorr_signature(&r_point, &s, &pk, &wrong_msg);
+        assert!(!invalid, "Verification with wrong message should fail");
+        println!("✅ Wrong message correctly rejected");
+        
+        // Test with wrong s - should fail
+        let wrong_s = s + Fr::from(1u64);
+        let invalid = verify_schnorr_signature(&r_point, &wrong_s, &pk, &msg_hash);
+        assert!(!invalid, "Verification with wrong s should fail");
+        println!("✅ Wrong signature correctly rejected");
     }
 }

@@ -7,11 +7,11 @@
 //! Metrics measured:
 //! - E2E issuance time (protocol execution)
 //! - Off-chain signature verification time
-//! - On-chain gas costs (via Anvil)
+//! - On-chain gas costs (via real Anvil transactions)
 
 pub mod config;
 pub mod schemes;
-pub mod gas;
+pub mod onchain;
 pub mod runner;
 pub mod output;
 

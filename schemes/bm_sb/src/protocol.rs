@@ -28,12 +28,13 @@
 //! - Verify: g^z̄ · h^ȳ = R · Π pk_i^{c'_i + ȳ³}
 
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
-use ark_secp256k1::{Fr, Projective, Affine};
-use ark_ff::{PrimeField, UniformRand, Field};
+use ark_secp256k1::{Fr, Projective, Affine, Fq};
+use ark_ff::{PrimeField, UniformRand, Field, BigInteger};
 use ark_ec::{AffineRepr, CurveGroup, Group};
 use ark_std::Zero;
 use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
 use sha2::{Digest, Sha256};
+use tiny_keccak::{Keccak, Hasher};
 use rand::rngs::OsRng;
 
 // ============================================================================
@@ -504,31 +505,70 @@ fn compute_bmsb_challenge(pubkeys: &[Affine], r_bar: &Projective, msg: &[u8]) ->
 }
 
 /// Compute per-signer BM_SB challenge: c̄_i = H_sig(K̄, pk_i, R̄, m)
+/// Uses keccak256 with Solidity-compatible abi.encodePacked encoding
 fn compute_bmsb_challenge_per_signer(
     all_pubkeys: &[Affine],
     pk_i: &Affine,
     r_bar: &Projective,
     msg: &[u8],
 ) -> Fr {
-    let mut hasher = Sha256::new();
-    hasher.update(b"BM_SB/Challenge");
-    
-    // Hash all public keys (K̄)
+    // Compute K̄ = Σ pk_j (aggregate public key as a point sum)
+    let mut k_bar = Projective::zero();
     for pk in all_pubkeys {
-        hasher.update(&ark_to_bytes(pk));
+        k_bar += pk.into_group();
     }
+    let k_bar_affine = k_bar.into_affine();
+    let r_bar_affine = r_bar.into_affine();
     
-    // Hash this signer's public key (pk_i)
-    hasher.update(&ark_to_bytes(pk_i));
+    // Use keccak256 with Solidity-compatible encoding
+    // Matches: keccak256(abi.encodePacked("BM_SB/Sig", kBarX, kBarY, pkX, pkY, rBarX, rBarY, message))
+    let mut keccak = Keccak::v256();
     
-    // Hash R̄
-    hasher.update(&ark_to_bytes(&r_bar.into_affine()));
+    // Domain separator
+    keccak.update(b"BM_SB/Sig");
     
-    // Hash message
-    hasher.update(msg);
-
-    let result = hasher.finalize();
+    // K̄ coordinates (32 bytes each, big-endian)
+    let k_bar_x_bytes = fq_to_be_bytes(k_bar_affine.x().expect("K̄ at infinity"));
+    let k_bar_y_bytes = fq_to_be_bytes(k_bar_affine.y().expect("K̄ at infinity"));
+    keccak.update(&k_bar_x_bytes);
+    keccak.update(&k_bar_y_bytes);
+    
+    // pk_i coordinates (32 bytes each, big-endian)
+    let pk_x_bytes = fq_to_be_bytes(pk_i.x().expect("pk at infinity"));
+    let pk_y_bytes = fq_to_be_bytes(pk_i.y().expect("pk at infinity"));
+    keccak.update(&pk_x_bytes);
+    keccak.update(&pk_y_bytes);
+    
+    // R̄ coordinates (32 bytes each, big-endian)
+    let r_bar_x_bytes = fq_to_be_bytes(r_bar_affine.x().expect("R̄ at infinity"));
+    let r_bar_y_bytes = fq_to_be_bytes(r_bar_affine.y().expect("R̄ at infinity"));
+    keccak.update(&r_bar_x_bytes);
+    keccak.update(&r_bar_y_bytes);
+    
+    // Message
+    keccak.update(msg);
+    
+    let mut result = [0u8; 32];
+    keccak.finalize(&mut result);
+    
     Fr::from_be_bytes_mod_order(&result)
+}
+
+/// Convert Fq field element to 32-byte big-endian array (matches Solidity uint256)
+fn fq_to_be_bytes(fq: &Fq) -> [u8; 32] {
+    let bigint = fq.into_bigint();
+    let mut bytes = [0u8; 32];
+    // ark uses little-endian limbs, convert to big-endian bytes
+    for (i, limb) in bigint.0.iter().enumerate() {
+        let limb_bytes = limb.to_le_bytes();
+        for (j, &byte) in limb_bytes.iter().enumerate() {
+            let idx = i * 8 + j;
+            if idx < 32 {
+                bytes[31 - idx] = byte;  // Reverse for big-endian
+            }
+        }
+    }
+    bytes
 }
 
 /// Verify a BM_SB signature (for testing)
@@ -539,7 +579,7 @@ pub fn verify_bmsb_signature(
     y_bar: &Fr,           // Blinded aggregated y (ȳ = α·y where y = Σ y_j)
     r_bar: &Projective,   // Blinded R̄
     z_bar: &Fr,           // Final aggregated signature z̄
-    _msg: &[u8],
+    msg: &[u8],
 ) -> bool {
     let g = Projective::generator();
     let h = get_generator_h();
@@ -547,18 +587,16 @@ pub fn verify_bmsb_signature(
     // Left side: g^z̄ · h^ȳ
     let lhs = (g * z_bar) + (h * y_bar);
     
-    // Right side: R̄ · Π(pk_i^{c̄_i + ȳ³})
-    // Note: c̄_i = H_sig(K̄, pk_i, R̄, m) - recomputed during verification
-    // For now, simplified version uses shared challenge
+    // Compute ȳ³ mod N
     let y_bar_cubed = *y_bar * *y_bar * *y_bar;
+    
+    // Right side: R̄ · Π(pk_i^{c̄_i + ȳ³})
     let mut rhs = *r_bar;
     
-    // In actual verification, we'd recompute c̄_i for each signer
-    // For testing, we just check the equation structure
+    // Recompute c̄_i = H_sig(K̄, pk_i, R̄, m) for each signer
     for pk in pubkeys {
-        // c̄_i would be computed here in real verification
-        // For now, use a placeholder (this test will need proper c̄_i values)
-        let exponent = y_bar_cubed;  // Simplified - real impl needs c̄_i + ȳ³
+        let c_bar_i = compute_bmsb_challenge_per_signer(pubkeys, pk, r_bar, msg);
+        let exponent = c_bar_i + y_bar_cubed;
         rhs += pk.into_group() * exponent;
     }
     

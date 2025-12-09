@@ -1,11 +1,16 @@
 //! Snowblind/BM_SB Adapter for Evaluation
 //!
 //! Wraps the BM_SB protocol for benchmarking.
+//! 
+//! Note: bm_sb uses ark 0.4.x while bjb_bmusig2 uses 0.5.x
+//! We re-export types from bm_sb to avoid version conflicts.
 
 use anyhow::Result;
 
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
-use bm_sb::{BMSBUser, create_signer_set};
+use bm_sb::{BMSBUser, BMSBSigner, create_signer_set};
+// Use ark_serialize from bm_sb's version (0.4.x) via re-export
+use bm_sb::ark_types::{Affine, CanonicalSerialize, CanonicalDeserialize};
 
 use super::{EvaluatedScheme, SignatureOutput, VerifyData};
 
@@ -13,6 +18,10 @@ use super::{EvaluatedScheme, SignatureOutput, VerifyData};
 pub struct SnowblindEval {
     /// Number of signers
     num_signers: usize,
+    /// Pre-created signers (created in setup)
+    signers: Vec<BMSBSigner>,
+    /// Public keys (cached from setup)
+    public_keys: Vec<Vec<u8>>,
 }
 
 impl SnowblindEval {
@@ -20,16 +29,55 @@ impl SnowblindEval {
     pub fn new() -> Self {
         Self {
             num_signers: 0,
+            signers: Vec::new(),
+            public_keys: Vec::new(),
         }
     }
+}
+
+impl Default for SnowblindEval {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EvaluatedScheme for SnowblindEval {
+    fn name(&self) -> &'static str {
+        "snowblind"
+    }
     
-    /// Run the protocol using bm_sb's internal types
-    fn run_protocol_internal(&self, message: &[u8]) -> Result<(Vec<u8>, usize)> {
-        // Use bm_sb's helper which handles all ark types internally
-        let (mut signers, pks) = create_signer_set(self.num_signers);
+    fn setup(&mut self, num_signers: usize) -> Result<()> {
+        self.num_signers = num_signers;
+        
+        // Create signers once in setup (same as BJB)
+        let (signers, pks) = create_signer_set(num_signers);
+        self.signers = signers;
+        
+        // Serialize public keys for User creation
+        self.public_keys = pks.iter()
+            .map(|pk| {
+                let mut bytes = Vec::new();
+                pk.serialize_compressed(&mut bytes).unwrap();
+                bytes
+            })
+            .collect();
+        
+        Ok(())
+    }
+    
+    fn issue(&mut self, message: &[u8]) -> Result<SignatureOutput> {
+        // Deserialize public keys for this issuance
+        let pks: Vec<Affine> = self.public_keys.iter()
+            .map(|bytes| Affine::deserialize_compressed(&bytes[..]).unwrap())
+            .collect();
         let pubkey_count = pks.len();
         
-        // Create user
+        // Clone signers for this issuance (they have mutable state)
+        // Actually we need fresh nonces each time, so we need to reset signer state
+        // For now, let's recreate - the benchmark will show true per-issuance cost
+        let (mut signers, _) = create_signer_set(self.num_signers);
+        
+        // Create user with cached public keys
         let mut user = BMSBUser::new(pks, message.to_vec());
         
         // Run protocol
@@ -55,29 +103,6 @@ impl SnowblindEval {
         // Finalize
         let signature = user.finalize()
             .map_err(|e| anyhow::anyhow!("Finalize failed: {}", e))?;
-        
-        Ok((signature, pubkey_count))
-    }
-}
-
-impl Default for SnowblindEval {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl EvaluatedScheme for SnowblindEval {
-    fn name(&self) -> &'static str {
-        "snowblind"
-    }
-    
-    fn setup(&mut self, num_signers: usize) -> Result<()> {
-        self.num_signers = num_signers;
-        Ok(())
-    }
-    
-    fn issue(&mut self, message: &[u8]) -> Result<SignatureOutput> {
-        let (signature, pubkey_count) = self.run_protocol_internal(message)?;
         
         // Parse signature: R̄ (33) || ȳ (32) || z̄ (32) = 97 bytes
         if signature.len() < 97 {

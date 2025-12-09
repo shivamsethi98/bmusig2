@@ -7,6 +7,14 @@ pub mod protocol;
 // Re-export the main types
 pub use protocol::{BMSBSigner, BMSBUser, verify_bmsb_signature, create_signer_set};
 
+// Re-export ark types for version consistency (0.4.x)
+pub mod ark_types {
+    pub use ark_secp256k1::{Fr, Projective, Affine};
+    pub use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
+    pub use ark_ff::PrimeField;
+    pub use ark_ec::{AffineRepr, CurveGroup};
+}
+
 // Legacy stubs (kept for backward compatibility, will be removed)
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
 use ark_secp256k1::{Fr, Projective, Affine};

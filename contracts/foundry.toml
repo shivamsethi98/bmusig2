@@ -6,4 +6,10 @@ via_ir = true
 optimizer = true
 optimizer_runs = 200
 
+# Remappings for external libraries
+remappings = [
+    "elliptic-curve-solidity/=../elliptic-curve-solidity/",
+    "forge-std/=lib/forge-std/src/"
+]
+
 # See more config options https://github.com/foundry-rs/foundry/blob/master/crates/config/README.md#all-options

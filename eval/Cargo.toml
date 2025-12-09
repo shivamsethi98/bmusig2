@@ -7,10 +7,19 @@ edition = "2021"
 name = "eval"
 path = "src/main.rs"
 
+[[bin]]
+name = "snowblind_e2e"
+path = "src/bin/snowblind_e2e.rs"
+
+[[bin]]
+name = "bmusig2_e2e"
+path = "src/bin/bmusig2_e2e.rs"
+
 [dependencies]
 # Internal scheme crates
 bjb_bmusig2 = { path = "../schemes/bjb_bmusig2" }
 bm_sb = { path = "../schemes/bm_sb" }
+bmusig_spartan = { path = "../schemes/bmusig_spartan" }
 common = { path = "../common" }
 
 # Async runtime (for potential future anvil integration)
@@ -28,6 +37,10 @@ ark-serialize = "0.5.0"
 # Note: We use these through bm_sb, not directly
 ark-secp256k1 = "0.4.0"
 
+# BigInt for circuit generator coordinate conversion
+num-bigint = "0.4"
+num-traits = "0.2"
+
 # Data handling
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -38,6 +51,11 @@ chrono = "0.4"
 clap = { version = "4.4", features = ["derive"] }
 rand = "0.8"
 anyhow = "1.0"
+sha2 = "0.10"
+
+# Ethers for on-chain interactions (same as ui.rs reference)
+ethers = { version = "2.0", features = ["ws", "rustls"] }
+hex = "0.4"
 
 [dev-dependencies]
 tempfile = "3.10"

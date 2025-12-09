@@ -3,7 +3,7 @@
 //! Usage:
 //!   cargo run -p eval --release -- --quick          # Quick test (3 trials, 1-4 signers)
 //!   cargo run -p eval --release -- --full           # Full evaluation (50 trials, 1-64 signers)
-//!   cargo run -p eval --release -- --gas-only       # Gas comparison only
+//!   cargo run -p eval --release -- --gas-only       # Gas comparison only (via Anvil)
 //!   cargo run -p eval --release -- --scheme bjb     # Single scheme benchmark
 
 use clap::Parser;
@@ -12,7 +12,6 @@ use tokio::runtime::Runtime;
 
 use eval::config::{BenchmarkConfig, SchemeType};
 use eval::runner::BenchmarkRunner;
-use eval::gas::print_gas_comparison;
 
 #[derive(Parser, Debug)]
 #[command(name = "eval")]
@@ -56,15 +55,11 @@ fn main() -> Result<()> {
     let rt = Runtime::new()?;
     let args = Args::parse();
     
-    // Handle gas-only mode
+    // Handle gas-only mode - requires Anvil for real gas measurement
     if args.gas_only {
-        println!("\n🔥 Gas Cost Comparison (Static Estimates)");
-        let signer_counts: Vec<usize> = if let Some(s) = &args.signers {
-            s.split(',').filter_map(|x| x.trim().parse().ok()).collect()
-        } else {
-            vec![1, 2, 4, 8, 16, 32, 64]
-        };
-        print_gas_comparison(&signer_counts);
+        println!("\n🔥 Gas Cost Comparison (requires running Anvil + deployed contracts)");
+        println!("   Use --scheme option with regular benchmark to include gas measurement");
+        println!("   Gas will be measured from actual transaction receipts on Anvil");
         return Ok(());
     }
     
