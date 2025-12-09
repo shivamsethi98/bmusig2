@@ -28,6 +28,12 @@ fn main() {
     let public_keys: Vec<_> = signers.iter().map(|s| s.public_key()).collect();
     println!("Public keys generated");
 
+    // Set key aggregation coefficients for each signer (MuSig2 requirement)
+    for signer in signers.iter_mut() {
+        signer.set_key_agg_coeff(&public_keys);
+    }
+    println!("Key aggregation coefficients set");
+
     // Aggregate public keys
     let x_agg = aggregate_public_keys(&public_keys);
     println!("Aggregated public key: ({}, {})", x_agg.x, x_agg.y);

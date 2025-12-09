@@ -11,8 +11,8 @@ use crate::witness::{self, CircuitInput};
 static CIRCUIT_INSTANCE: OnceLock<Instance> = OnceLock::new();
 static NIZK_GENS: OnceLock<NIZKGens> = OnceLock::new();
 
-const R1CS_PATH: &str = "Blind-Schnorr-Signatures/BMuSig2/build/bmusig2.r1cs";
-const WASM_PATH: &str = "Blind-Schnorr-Signatures/BMuSig2/build/bmusig2_js/bmusig2.wasm";
+const R1CS_PATH: &str = "circom_circuits/BMuSig2_secp256k1/build/bmusig2_secp256k1.r1cs";
+const WASM_PATH: &str = "circom_circuits/BMuSig2_secp256k1/build/bmusig2_secp256k1_js/bmusig2_secp256k1.wasm";
 
 /// Number of public inputs in bmusig2 circuit (from main component):
 /// X[2] + R1[2] + R2[2] + b + c + C0[2] + Cmsg + ek[2] = 2+2+2+1+1+2+1+2 = 13 inputs

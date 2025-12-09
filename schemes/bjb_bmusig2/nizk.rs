@@ -27,8 +27,8 @@ use thiserror::Error;
 type GrothBn = Groth16<Bn254>;
 
 /// Circuit artifacts path (relative to project root)
-const CIRCUIT_WASM: &str = "Blind-Schnorr-Signatures/BJB_BMuSig2/build/bmusig2_bjb_js/bmusig2_bjb.wasm";
-const CIRCUIT_R1CS: &str = "Blind-Schnorr-Signatures/BJB_BMuSig2/build/bmusig2_bjb.r1cs";
+const CIRCUIT_WASM: &str = "circom_circuits/BMuSig2_bjb/build/bmusig2_bjb_js/bmusig2_bjb.wasm";
+const CIRCUIT_R1CS: &str = "circom_circuits/BMuSig2_bjb/build/bmusig2_bjb.r1cs";
 
 /// Global proving key (lazy initialized)
 static PROVING_KEY: OnceCell<ProvingKey<Bn254>> = OnceCell::new();
