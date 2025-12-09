@@ -2,9 +2,9 @@ use clap::Parser;
 use std::time::Instant;
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
 // Import the new protocol implementations
-use concurrent_schnorr::protocol::{BMuSig2Signer, BMuSig2User};
-use concurrent_schnorr::{init_circuit, is_initialized, get_circuit_stats};
-use concurrent_schnorr::nizk;
+use bmusig_spartan::protocol::{BMuSig2Signer, BMuSig2User};
+use bmusig_spartan::{init_circuit, is_initialized, get_circuit_stats};
+use bmusig_spartan::nizk;
 use bm_sb::protocol::{BMSBSigner, BMSBUser};
 use ark_secp256k1::{Fr, Affine, Projective};
 use ark_std::UniformRand;
@@ -207,7 +207,7 @@ async fn run_verification_benchmark(workspace_root: &str) {
     
     // Build public inputs
     use ark_ec::AffineRepr;
-    use concurrent_schnorr::nizk::{ark_point_to_bytes, ark_fr_to_bytes, BMuSig2PublicInputs, BMuSig2Witness};
+    use bmusig_spartan::nizk::{ark_point_to_bytes, ark_fr_to_bytes, BMuSig2PublicInputs, BMuSig2Witness};
     
     // Compute ek^rho for message encryption
     let ek_rho = (ek.into_group() * rho).into_affine();

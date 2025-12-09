@@ -35,7 +35,6 @@ package-lock.json
 /contracts/out/
 
 # circomlib - install with `npm install` or reference from package.json
-Blind-Schnorr-Signatures/circomlib/
 
 # Large files (use git-lfs for these if needed)
 *.ptau

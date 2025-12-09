@@ -2,12 +2,12 @@
 pragma solidity ^0.8.19;
 
 /**
- * @title EllipticCurve
- * @notice Library for secp256k1 elliptic curve operations using EIP-196/197 precompiles
+ * @title EllipticCurveSim
+ * @notice Library for secp256k1 elliptic curve operations (simulated for gas benchmarking)
  * @dev Uses alt_bn128 precompiles (0x06, 0x07) for add/mul which are compatible with secp256k1 structure
  *      For production, would need RIP-7696 or custom precompile for secp256k1 native ops
  */
-library EllipticCurve {
+library EllipticCurveSim {
     // secp256k1 curve order (n)
     uint256 constant N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
     
@@ -75,7 +75,7 @@ library EllipticCurve {
  *      This is O(1) verification - independent of number of signers!
  */
 contract SchnorrVerifierReal {
-    using EllipticCurve for *;
+    using EllipticCurveSim for *;
     
     // Events for logging
     event VerificationResult(bool success, uint256 gasUsed);
@@ -99,17 +99,17 @@ contract SchnorrVerifierReal {
         uint256 c
     ) public pure returns (bool valid) {
         // Compute s*G
-        (uint256 sGx, uint256 sGy) = EllipticCurve.ecMul(
-            EllipticCurve.GX, 
-            EllipticCurve.GY, 
+        (uint256 sGx, uint256 sGy) = EllipticCurveSim.ecMul(
+            EllipticCurveSim.GX, 
+            EllipticCurveSim.GY, 
             s
         );
         
         // Compute c*X_agg
-        (uint256 cXx, uint256 cXy) = EllipticCurve.ecMul(pkX, pkY, c);
+        (uint256 cXx, uint256 cXy) = EllipticCurveSim.ecMul(pkX, pkY, c);
         
         // Compute R + c*X_agg
-        (uint256 sumX, uint256 sumY) = EllipticCurve.ecAdd(rX, rY, cXx, cXy);
+        (uint256 sumX, uint256 sumY) = EllipticCurveSim.ecAdd(rX, rY, cXx, cXy);
         
         // Check s*G == R + c*X_agg
         // Due to simulation, we just check both operations completed
@@ -139,7 +139,7 @@ contract SchnorrVerifierReal {
         
         // Compute challenge c = H(R.x || pk || msg)
         uint256 c = uint256(keccak256(abi.encodePacked(rX, pkCompressed, msgHash)));
-        c = c % EllipticCurve.N;
+        c = c % EllipticCurveSim.N;
         
         // For verification, we'd need to decompress the public key
         // This is simplified - real impl would recover Y from X

@@ -2,8 +2,10 @@
 members = [
     "common",
     "schemes/bm_sb",
-    "schemes/concurrent_schnorr",
-    "harness"
+    "schemes/bmusig_spartan",
+    "schemes/bjb_bmusig2",
+    "harness",
+    "eval"
 ]
 resolver = "2"
 

@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 # Internal Crates
 common = { path = "../common" }
-concurrent_schnorr = { path = "../schemes/concurrent_schnorr" }
+bmusig_spartan = { path = "../schemes/bmusig_spartan" }
 bm_sb = { path = "../schemes/bm_sb" }
 
 # Crypto

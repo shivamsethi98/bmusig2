@@ -5,7 +5,16 @@
 pub mod protocol;
 
 // Re-export the main types
-pub use protocol::{BMSBSigner, BMSBUser, verify_bmsb_signature};
+pub use protocol::{BMSBSigner, BMSBUser, verify_bmsb_signature, create_signer_set};
+
+// Re-export ark types for version consistency (0.4.x)
+pub mod ark_types {
+    pub use ark_secp256k1::{Fr, Projective, Affine};
+    pub use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
+    pub use ark_ff::PrimeField;
+    pub use ark_ec::{AffineRepr, CurveGroup, Group};
+    pub use ark_std::Zero;
+}
 
 // Legacy stubs (kept for backward compatibility, will be removed)
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
@@ -61,13 +70,13 @@ impl BlindProtocolSigner for SnowblindSigner {
                 self.b = Fr::rand(&mut rng);
                 self.y = Fr::rand(&mut rng);
                 
-                let A = g * self.a;
-                let B = (g * self.b) + (h * self.y);
+                let a_commit = g * self.a;
+                let b_commit = (g * self.b) + (h * self.y);
                 let hash_com = vec![0u8; 32]; // H(pk, b, y) - Placeholder hash
                 
                 // Serialize A, B, hash_com using ark_serialize
-                let mut payload = ark_to_bytes(&A);
-                payload.extend(ark_to_bytes(&B));
+                let mut payload = ark_to_bytes(&a_commit);
+                payload.extend(ark_to_bytes(&b_commit));
                 payload.extend(&hash_com);
                 Ok(ProtocolMessage::Round1(payload))
             },
@@ -101,6 +110,7 @@ impl BlindProtocolSigner for SnowblindSigner {
 }
 
 #[deprecated(note = "Use BMSBUser from protocol module instead")]
+#[allow(dead_code)]
 pub struct SnowblindUser {
     pub_keys: Vec<Affine>,
     agg_a: Projective,
