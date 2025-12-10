@@ -8,7 +8,11 @@ use anyhow::Result;
 use chrono::Utc;
 
 use crate::config::{BenchmarkConfig, SchemeType, TrialResult, AggregatedResult};
-use crate::schemes::{EvaluatedScheme, bjb_adapter::BJBMuSig2Eval, snowblind_adapter::SnowblindEval};
+use crate::schemes::{
+    EvaluatedScheme, 
+    bjb_adapter::BJBMuSig2Eval, 
+    snowblind_adapter::SnowblindEval,
+};
 use crate::output::{write_trials_csv, write_aggregated_csv, print_summary, print_progress, print_complete};
 
 /// Main benchmark runner
@@ -65,6 +69,10 @@ impl BenchmarkRunner {
         let mut scheme: Box<dyn EvaluatedScheme> = match scheme_type {
             SchemeType::BJBMuSig2 => Box::new(BJBMuSig2Eval::new()),
             SchemeType::Snowblind => Box::new(SnowblindEval::new()),
+            SchemeType::Spartan => {
+                println!("   Spartan benchmarking via E2E binary - skipping adapter");
+                return Ok(());
+            }
         };
         
         for &num_signers in &self.config.signer_counts.clone() {
@@ -136,6 +144,7 @@ impl BenchmarkRunner {
                 let scheme_name = match scheme_type {
                     SchemeType::BJBMuSig2 => "bjb_bmusig2",
                     SchemeType::Snowblind => "snowblind",
+                    SchemeType::Spartan => "spartan",
                 };
                 
                 let trials: Vec<_> = self.results.iter()

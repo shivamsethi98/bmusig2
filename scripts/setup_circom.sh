@@ -78,26 +78,19 @@ install_circomlib() {
 copy_poseidon_secq() {
     CIRCOMLIB_DIR="$CIRCUITS_DIR/circomlib"
     
-    # Try multiple locations for poseidon_secq files
-    SECQ_SOURCES=(
-        "$CIRCUITS_DIR"
-    )
+    if [ -f "$CIRCUITS_DIR/poseidon_constants_secq.circom" ]; then
+        cp "$CIRCUITS_DIR/poseidon_constants_secq.circom" "$CIRCOMLIB_DIR/circuits/"
+        echo "   📋 Copied poseidon_constants_secq.circom from $CIRCUITS_DIR"
+    else
+        echo "   ⚠️ Warning: poseidon_constants_secq.circom not found in $CIRCUITS_DIR"
+    fi
     
-    for SOURCE in "${SECQ_SOURCES[@]}"; do
-        if [ -f "$SOURCE/poseidon_constants_secq.circom" ]; then
-            cp "$SOURCE/poseidon_constants_secq.circom" "$CIRCOMLIB_DIR/circuits/"
-            echo "   📋 Copied poseidon_constants_secq.circom from $SOURCE"
-            break
-        fi
-    done
-    
-    for SOURCE in "${SECQ_SOURCES[@]}"; do
-        if [ -f "$SOURCE/poseidon_secq.circom" ]; then
-            cp "$SOURCE/poseidon_secq.circom" "$CIRCOMLIB_DIR/circuits/"
-            echo "   📋 Copied poseidon_secq.circom from $SOURCE"
-            break
-        fi
-    done
+    if [ -f "$CIRCUITS_DIR/poseidon_secq.circom" ]; then
+        cp "$CIRCUITS_DIR/poseidon_secq.circom" "$CIRCOMLIB_DIR/circuits/"
+        echo "   📋 Copied poseidon_secq.circom from $CIRCUITS_DIR"
+    else
+        echo "   ⚠️ Warning: poseidon_secq.circom not found in $CIRCUITS_DIR"
+    fi
     
     # Verify files exist
     if [ ! -f "$CIRCOMLIB_DIR/circuits/poseidon_secq.circom" ]; then

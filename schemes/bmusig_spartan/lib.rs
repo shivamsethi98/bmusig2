@@ -5,6 +5,7 @@
 pub mod nizk;
 pub mod protocol;
 pub mod witness;
+pub mod helpers;
 
 // Re-export main types
 pub use protocol::{BMuSig2Signer, BMuSig2User, verify_schnorr_signature, compute_sha256_witness, compute_witness_data, compute_msg_hash};

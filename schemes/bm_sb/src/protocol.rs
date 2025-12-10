@@ -36,6 +36,11 @@ use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
 use sha2::{Digest, Sha256};
 use rand::rngs::OsRng;
 
+#[cfg(feature = "metrics")]
+fn log_size(label: &str, size: usize) {
+    println!("[METRICS] {}: {} bytes", label, size);
+}
+
 // ============================================================================
 // Serialization Helpers
 // ============================================================================
@@ -168,7 +173,7 @@ impl BlindProtocolSigner for BMSBSigner {
     fn handle_step(&mut self, msg: &ProtocolMessage) -> Result<ProtocolMessage, String> {
         match msg {
             // Round 1: User initiates, Signer responds with commitment
-            ProtocolMessage::Init => {
+            ProtocolMessage::Init(_) => {
                 self.generate_commitment();
                 let session = self.session.as_ref().unwrap();
 
@@ -176,6 +181,9 @@ impl BlindProtocolSigner for BMSBSigner {
                 let mut payload = ark_to_bytes(&session.capital_a);
                 payload.extend(ark_to_bytes(&session.capital_b));
                 payload.extend(&session.commitment_hash);
+
+                #[cfg(feature = "metrics")]
+                log_size("Round1 (Signer -> User)", payload.len());
 
                 Ok(ProtocolMessage::Round1(payload))
             }
@@ -199,6 +207,9 @@ impl BlindProtocolSigner for BMSBSigner {
                 let mut payload = ark_to_bytes(&session.b);
                 payload.extend(ark_to_bytes(&session.y));
 
+                #[cfg(feature = "metrics")]
+                log_size("Round2 (Signer -> User)", payload.len());
+
                 Ok(ProtocolMessage::Round2(payload))
             }
 
@@ -216,6 +227,9 @@ impl BlindProtocolSigner for BMSBSigner {
                 
                 let z = self.compute_signature();
                 let payload = ark_to_bytes(&z);
+                
+                #[cfg(feature = "metrics")]
+                log_size("Round3 (Signer -> User)", payload.len());
                 
                 Ok(ProtocolMessage::Round3(payload))
             }
@@ -310,7 +324,7 @@ impl BlindProtocolUser for BMSBUser {
                     r_bar: Projective::zero(),
                 });
 
-                Ok(Some(ProtocolMessage::Init))
+                Ok(Some(ProtocolMessage::Init(vec![])))
             }
 
             // Received commitments (A_i, B_i, com_i), compute R̄ and per-signer challenges
@@ -375,6 +389,10 @@ impl BlindProtocolUser for BMSBUser {
                 for signer in &state.signer_data {
                     payload.extend(ark_to_bytes(&signer.blinded_challenge));
                 }
+
+                #[cfg(feature = "metrics")]
+                log_size("Round1 (User -> Signer)", payload.len());
+
                 Ok(Some(ProtocolMessage::Round1(payload)))
             }
 
@@ -420,6 +438,10 @@ impl BlindProtocolUser for BMSBUser {
 
                 // Send aggregated y to all signers so they can compute z_i = a_i + (c_i + y³) · sk_i
                 let payload = ark_to_bytes(&aggregated_y);
+
+                #[cfg(feature = "metrics")]
+                log_size("Round2 (User -> Signer)", payload.len());
+
                 Ok(Some(ProtocolMessage::Round2(payload)))
             }
 

@@ -65,7 +65,7 @@ impl BlindProtocolSigner for SnowblindSigner {
 
         match msg {
             // Round 1: Signer generates commitments (A, B)
-            ProtocolMessage::Init => {
+            ProtocolMessage::Init(_) => {
                 self.a = Fr::rand(&mut rng);
                 self.b = Fr::rand(&mut rng);
                 self.y = Fr::rand(&mut rng);
@@ -141,7 +141,7 @@ impl BlindProtocolUser for SnowblindUser {
         
         // Initial Step: Trigger Signers
         if responses.is_empty() {
-            return Ok(Some(ProtocolMessage::Init));
+            return Ok(Some(ProtocolMessage::Init(vec![])));
         }
 
         match responses[0] {

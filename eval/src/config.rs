@@ -32,7 +32,7 @@ impl Default for BenchmarkConfig {
         Self {
             signer_counts: vec![1, 2, 4, 8, 16, 32, 64],
             trials: 50,
-            schemes: vec![SchemeType::BJBMuSig2, SchemeType::Snowblind],
+            schemes: vec![SchemeType::Snowblind, SchemeType::Spartan],
             output_path: "benchmark_results.csv".to_string(),
             measure_gas: true,
             measure_verify: true,
@@ -89,6 +89,8 @@ pub enum SchemeType {
     BJBMuSig2,
     /// Snowblind/BM_SB polynomial blinding
     Snowblind,
+    /// Spartan BMuSig2 with NIZK proofs (E2E binary only)
+    Spartan,
 }
 
 impl std::fmt::Display for SchemeType {
@@ -96,6 +98,7 @@ impl std::fmt::Display for SchemeType {
         match self {
             SchemeType::BJBMuSig2 => write!(f, "bjb_bmusig2"),
             SchemeType::Snowblind => write!(f, "snowblind"),
+            SchemeType::Spartan => write!(f, "spartan"),
         }
     }
 }
@@ -107,7 +110,8 @@ impl std::str::FromStr for SchemeType {
         match s.to_lowercase().as_str() {
             "bjb_bmusig2" | "bjb" | "bmusig2" | "groth16" => Ok(SchemeType::BJBMuSig2),
             "snowblind" | "bm_sb" | "bmsb" => Ok(SchemeType::Snowblind),
-            _ => Err(format!("Unknown scheme: {}. Use 'bjb_bmusig2' or 'snowblind'", s)),
+            "spartan" | "bmusig_spartan" | "bmusig2_spartan" => Ok(SchemeType::Spartan),
+            _ => Err(format!("Unknown scheme: {}. Use 'bjb_bmusig2', 'snowblind', or 'spartan'", s)),
         }
     }
 }

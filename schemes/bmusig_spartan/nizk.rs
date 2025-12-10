@@ -41,8 +41,8 @@ impl BMuSig2Proof {
 pub struct BMuSig2Witness {
     /// Encryption randomness ρ
     pub rho: [u8; 32],
-    /// Transaction data (8 elements, hashed inside circuit to get message)
-    pub witness_data: [[u8; 32]; 8],
+    /// Transaction data (1 element, hashed inside circuit to get message)
+    pub witness_data: [[u8; 32]; 1],
 }
 
 /// Public inputs for the BMuSig2 NIZK circuit

@@ -223,6 +223,11 @@ async fn main() -> anyhow::Result<()> {
     let user_msg = user.next_step(&responses).map_err(|e| anyhow::anyhow!(e))?;
     let init_msg = user_msg.ok_or_else(|| anyhow::anyhow!("Expected Init message"))?;
     
+    // Measure Init message size
+    if let ProtocolMessage::Init(commitment) = &init_msg {
+        println!("   Init message size: {} bytes", commitment.len());
+    }
+
     // Step 2: Signers respond with nonces
     responses.clear();
     for signer in signers.iter_mut() {
@@ -253,7 +258,13 @@ async fn main() -> anyhow::Result<()> {
     let issuance_time = start.elapsed();
     
     println!("   ✅ Protocol complete in {:?}", issuance_time);
+    println!("   Total issuance: {:?}", issuance_time);
     println!("   Signature size: {} bytes", signature.len());
+    
+    // Measure Round 1 (Proof) message size
+    if let ProtocolMessage::Round1(payload) = &challenge_msg {
+        println!("   Proof message size: {} bytes", payload.len());
+    }
     
     // Parse signature: R' (33 bytes compressed) || s' (32 bytes)
     if signature.len() < 65 {
@@ -320,6 +331,7 @@ async fn main() -> anyhow::Result<()> {
     let contract = BMuSig2SpartanVerifier::new(contract_addr, client.clone());
     
     // Use verifyWithCircuitGenerator since BMuSig2 uses the circuit's generator point
+    let verify_start = std::time::Instant::now();
     let result = contract.verify_with_circuit_generator(
         x_agg_x,
         x_agg_y,
@@ -328,8 +340,10 @@ async fn main() -> anyhow::Result<()> {
         s_u256,
         msg_hash_u256,
     ).call().await;
+    let verify_time = verify_start.elapsed();
     
     println!("   Static call result: {:?}", result);
+    println!("   Verification Time: {:?}", verify_time);
     
     // Send as transaction to measure gas
     let call = contract.verify_with_circuit_generator(

@@ -461,6 +461,6 @@ template BJB_BMuSig2(n) {
     verifyC.k_hint <== k_hint;
 }
 
-component main {public [X, R1, R2, R, b, c, Cmsg, C0, ek]} = BJB_BMuSig2(8);
+component main {public [X, R1, R2, R, b, c, Cmsg, C0, ek]} = BJB_BMuSig2(1);
 
 

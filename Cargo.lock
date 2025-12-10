@@ -1979,6 +1979,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "encode_unicode"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2423,6 +2429,7 @@ dependencies = [
  "ark-secp256k1",
  "ark-serialize",
  "ark-std",
+ "bincode",
  "bjb_bmusig2",
  "bm_sb",
  "bmusig_spartan",
@@ -2434,6 +2441,7 @@ dependencies = [
  "hex",
  "num-bigint",
  "num-traits",
+ "prettytable-rs",
  "rand 0.8.5",
  "serde",
  "serde_json",
@@ -4511,6 +4519,20 @@ checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
 dependencies = [
  "proc-macro2",
  "syn 2.0.111",
+]
+
+[[package]]
+name = "prettytable-rs"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eea25e07510aa6ab6547308ebe3c036016d162b8da920dbb079e3ba8acf3d95a"
+dependencies = [
+ "csv",
+ "encode_unicode",
+ "is-terminal",
+ "lazy_static",
+ "term",
+ "unicode-width",
 ]
 
 [[package]]

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 // Enum to wrap messages for any round
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub enum ProtocolMessage {
-    Init,                // Start of protocol
+    Init(Vec<u8>),       // Start of protocol (with commitment C)
     Round1(Vec<u8>),     // Byte payload for Round 1
     Round2(Vec<u8>),     // Byte payload for Round 2
     Round3(Vec<u8>),     // Byte payload for Round 3

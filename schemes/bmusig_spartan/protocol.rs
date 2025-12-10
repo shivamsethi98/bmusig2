@@ -14,7 +14,8 @@
 //!           This is Sign₂ in the paper: "if NArg.Ver(crs, θ, π) = 0: return ⊥"
 
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
-use crate::nizk::{self, ark_point_to_bytes, BMuSig2Proof, BMuSig2PublicInputs, BMuSig2Witness};
+use crate::nizk::{self, BMuSig2Proof, BMuSig2PublicInputs, BMuSig2Witness, ark_point_to_bytes};
+use crate::helpers::*;
 
 use ark_secp256k1::{Affine, Fr, Projective};
 use ark_ff::{PrimeField, UniformRand};
@@ -27,55 +28,6 @@ use rand::rngs::OsRng;
 // Poseidon for DHIES encryption blinding - use the hash function directly
 use poseidon::poseidon_k256::{hash as poseidon_hash, FieldElement as SecqFieldElement};
 use ff::PrimeField as FfPrimeField;
-
-// ============================================================================
-// Circuit Generator Point
-// ============================================================================
-// 
-// CRITICAL: The circuit uses a specific generator point that differs from
-// the standard secp256k1 generator. We MUST use this same point for all
-// operations that the circuit will verify (C0 = G*rho, ek = G*sk, etc.)
-//
-// Circuit G coordinates (from bmusig2.circom):
-const CIRCUIT_GX: &str = "65485170049033141755572552932091555440395722142984193594072873483228125624049";
-const CIRCUIT_GY: &str = "73163377763031141032501259779738441094247887834941211187427503803434828368457";
-
-/// Get the generator point used by the circuit (NOT the standard secp256k1 generator)
-pub(crate) fn circuit_generator() -> Projective {
-    use ark_secp256k1::Fq;
-    use num_bigint::BigUint;
-    use num_traits::Num;
-    
-    let gx_int = BigUint::from_str_radix(CIRCUIT_GX, 10).unwrap();
-    let gy_int = BigUint::from_str_radix(CIRCUIT_GY, 10).unwrap();
-    
-    let gx_bytes = gx_int.to_bytes_le();
-    let gy_bytes = gy_int.to_bytes_le();
-    
-    let mut gx_arr = [0u8; 32];
-    let mut gy_arr = [0u8; 32];
-    gx_arr[..gx_bytes.len().min(32)].copy_from_slice(&gx_bytes[..gx_bytes.len().min(32)]);
-    gy_arr[..gy_bytes.len().min(32)].copy_from_slice(&gy_bytes[..gy_bytes.len().min(32)]);
-    
-    let gx = Fq::from_le_bytes_mod_order(&gx_arr);
-    let gy = Fq::from_le_bytes_mod_order(&gy_arr);
-    
-    Affine::new(gx, gy).into()
-}
-
-// ============================================================================
-// Serialization Helpers
-// ============================================================================
-
-fn ark_to_bytes<T: CanonicalSerialize>(val: &T) -> Vec<u8> {
-    let mut buf = Vec::new();
-    val.serialize_compressed(&mut buf).unwrap();
-    buf
-}
-
-fn ark_from_bytes<T: CanonicalDeserialize>(data: &[u8]) -> T {
-    T::deserialize_compressed(data).unwrap()
-}
 
 // ============================================================================
 // BMuSig2 Signer
@@ -95,17 +47,19 @@ pub struct BMuSig2Signer {
     pub secret_key: Fr,
     pub public_key: Affine,
     pub key_agg_coef: Fr,  // a_i = H_agg(L, X_i) - set during setup
+    pub commitment: Option<Projective>, // C stored from Init
     session: Option<BMuSig2SignerSession>,
 }
 
 impl BMuSig2Signer {
     pub fn new(secret_key: Fr) -> Self {
-        let g = crate::protocol::circuit_generator();
+        let g = crate::helpers::circuit_generator();
         let public_key = (g * secret_key).into_affine();
         BMuSig2Signer {
             secret_key,
             public_key,
             key_agg_coef: Fr::from(1u64), // Will be set properly in setup
+            commitment: None,
             session: None,
         }
     }
@@ -119,7 +73,7 @@ impl BMuSig2Signer {
     fn generate_nonces(&mut self) {
         let mut rng = OsRng;
         // CRITICAL: Use circuit's generator point, not standard secp256k1
-        let g = circuit_generator();
+        let g = crate::helpers::circuit_generator();
         
         let r1 = Fr::rand(&mut rng);
         let r2 = Fr::rand(&mut rng);
@@ -142,7 +96,11 @@ impl BlindProtocolSigner for BMuSig2Signer {
         match msg {
             // Round 1: User sends Init with commitment
             // Signer responds with nonces (R1, R2)
-            ProtocolMessage::Init => {
+            ProtocolMessage::Init(commitment_bytes) => {
+                if !commitment_bytes.is_empty() {
+                    self.commitment = Some(ark_from_bytes(&commitment_bytes));
+                }
+                
                 self.generate_nonces();
                 let session = self.session.as_ref().unwrap();
                 
@@ -150,6 +108,7 @@ impl BlindProtocolSigner for BMuSig2Signer {
                 let mut payload = ark_to_bytes(&session.R1);
                 payload.extend(ark_to_bytes(&session.R2));
                 
+                log_size("Signer Round1 (R1, R2)", payload.len());
                 Ok(ProtocolMessage::Round1(payload))
             }
             
@@ -157,6 +116,7 @@ impl BlindProtocolSigner for BMuSig2Signer {
             // Signer MUST verify the proof before responding with partial signature s_i
             // Paper: "if NArg.Ver(crs, θ, π) = 0: return ⊥"
             ProtocolMessage::Round1(data) => {
+                log_size("User Round1 (c, b, proof)", data.len());
                 // Parse: c (32 bytes) || b (32 bytes) || public_inputs (serialized) || proof (remaining)
                 if data.len() < 64 {
                     return Err("Invalid Round1 message from user: too short".into());
@@ -186,6 +146,16 @@ impl BlindProtocolSigner for BMuSig2Signer {
                 // Create proof struct
                 let proof = BMuSig2Proof::from_bytes(proof_bytes.to_vec());
                 
+                // Verify commitment matches
+                if let Some(stored_C) = self.commitment {
+                    let stored_C_affine = stored_C.into_affine();
+                    let (c0_x, c0_y) = crate::nizk::ark_point_to_bytes(&stored_C_affine);
+                    
+                    if public_inputs.c0.0 != c0_x || public_inputs.c0.1 != c0_y {
+                        return Err("Commitment C in proof does not match Init commitment".into());
+                    }
+                }
+                
                 // ========== CRITICAL: VERIFY NIZK PROOF ==========
                 // This is the core of Sign₂: signers MUST verify the proof
                 // before providing their partial signature.
@@ -208,6 +178,7 @@ impl BlindProtocolSigner for BMuSig2Signer {
                 let s_i = self.sign_partial(b, c);
                 
                 let payload = ark_to_bytes(&s_i);
+                log_size("Signer Round2 (s_i)", payload.len());
                 Ok(ProtocolMessage::Round2(payload))
             }
             
@@ -223,7 +194,7 @@ impl BlindProtocolSigner for BMuSig2Signer {
 /// Internal state for the BMuSig2 user across rounds
 struct BMuSig2UserState {
     message: Vec<u8>,
-    witness_data: [[u8; 32]; 8],  // Transaction data for circuit
+    witness_data: [[u8; 32]; 1],  // Transaction data for circuit
     alpha: Fr,              // Blinding factor for signature
     beta: Fr,               // Blinding factor for challenge
     rho: Fr,                // Encryption randomness (for NIZK witness)
@@ -323,13 +294,13 @@ impl BlindProtocolUser for BMuSig2User {
                 let alpha = Fr::from_le_bytes_mod_order(&alpha_bytes);
                 let beta = Fr::from_le_bytes_mod_order(&beta_bytes);
                 
-                // Build witness data (8 x 32 bytes = 256 bytes of transaction data)
+                // Build witness data (1 x 32 bytes = 32 bytes of transaction data)
                 // This is hashed inside the circuit to get the message m
-                let mut witness_data = [[0u8; 32]; 8];
+                let mut witness_data = [[0u8; 32]; 1];
                 // Put the actual message in the first slots
-                let msg_len = self.message.len().min(256);
+                let msg_len = self.message.len().min(32);
                 for i in 0..msg_len {
-                    witness_data[i / 32][i % 32] = self.message[i];
+                    witness_data[0][i] = self.message[i];
                 }
                 
                 self.state = Some(BMuSig2UserState {
@@ -349,7 +320,7 @@ impl BlindProtocolUser for BMuSig2User {
                     s_final: Fr::zero(),
                 });
                 
-                Ok(Some(ProtocolMessage::Init))
+                Ok(Some(ProtocolMessage::Init(ark_to_bytes(&c0))))
             }
             
             // Received nonces from signers, compute and send blinded challenge
@@ -357,7 +328,7 @@ impl BlindProtocolUser for BMuSig2User {
                 self.round = 2;
                 let state = self.state.as_mut().unwrap();
                 // CRITICAL: Use circuit's generator point, NOT standard secp256k1 generator
-                let g = circuit_generator();
+                let g = crate::helpers::circuit_generator();
                 
                 // Parse all signer nonces
                 let mut r1_agg = Projective::zero();
@@ -424,6 +395,7 @@ impl BlindProtocolUser for BMuSig2User {
                 payload.extend(&pub_inputs_bytes);
                 payload.extend(&proof.proof_bytes);
                 
+                log_size("User Round1 (c, b, proof)", payload.len());
                 Ok(Some(ProtocolMessage::Round1(payload)))
             }
             
@@ -436,6 +408,7 @@ impl BlindProtocolUser for BMuSig2User {
                 let mut s_agg = Fr::zero();
                 for resp in responses {
                     if let ProtocolMessage::Round2(data) = resp {
+                        log_size("Signer Round2 (s_i)", data.len());
                         let s_i: Fr = ark_from_bytes(data);
                         s_agg += s_i;
                     }
@@ -778,12 +751,12 @@ fn build_public_inputs(state: &BMuSig2UserState, c_blinded: Fr) -> BMuSig2Public
 /// 
 /// This function returns the 32-byte value that, when interpreted as a 
 /// little-endian field element, equals the circuit's msg output.
-pub fn compute_sha256_witness(witness: &[[u8; 32]; 8]) -> [u8; 32] {
+pub fn compute_sha256_witness(witness: &[[u8; 32]; 1]) -> [u8; 32] {
     use num_bigint::BigUint;
     use num_traits::Zero;
     
     // Step 1-2: Convert each witness element to bits (LSB first)
-    let mut all_bits: Vec<u8> = Vec::with_capacity(2048);
+    let mut all_bits: Vec<u8> = Vec::with_capacity(256);
     for w in witness {
         // Interpret bytes as little-endian integer
         let w_int = BigUint::from_bytes_le(w);
@@ -795,8 +768,8 @@ pub fn compute_sha256_witness(witness: &[[u8; 32]; 8]) -> [u8; 32] {
     }
     
     // Step 3: Pack bits into bytes for SHA256 (bit[0] = MSB of byte[0])
-    let mut sha_input = [0u8; 256]; // 2048 bits = 256 bytes
-    for byte_idx in 0..256 {
+    let mut sha_input = [0u8; 32]; // 256 bits = 32 bytes
+    for byte_idx in 0..32 {
         let mut byte_val = 0u8;
         for bit_idx in 0..8 {
             let bit_pos = byte_idx * 8 + bit_idx;
@@ -844,12 +817,12 @@ pub fn compute_sha256_witness(witness: &[[u8; 32]; 8]) -> [u8; 32] {
 }
 
 /// Convert a message to witness_data format
-/// This pads/truncates the message to 256 bytes (8 x 32-byte chunks)
+/// This pads/truncates the message to 32 bytes (1 x 32-byte chunk)
 /// which is the format the circuit expects
-pub fn compute_witness_data(message: &[u8]) -> [[u8; 32]; 8] {
-    let mut witness_data = [[0u8; 32]; 8];
-    for (i, b) in message.iter().enumerate().take(256) {
-        witness_data[i / 32][i % 32] = *b;
+pub fn compute_witness_data(message: &[u8]) -> [[u8; 32]; 1] {
+    let mut witness_data = [[0u8; 32]; 1];
+    for (i, b) in message.iter().enumerate().take(32) {
+        witness_data[0][i] = *b;
     }
     witness_data
 }

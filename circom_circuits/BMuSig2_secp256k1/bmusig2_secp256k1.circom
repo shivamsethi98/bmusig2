@@ -556,5 +556,5 @@ template ModSubThree(n) {
 // ============================================================================
 // Public inputs: X[2], R1[2], R2[2], b, c, C0[2], Cmsg, ek[2]
 // Count: 2+2+2+1+1+2+1+2 = 13 elements
-// Private inputs: rho, witness[8]
-component main {public [X, R1, R2, b, c, C0, Cmsg, ek]} = BMuSig2(8);
+// Private inputs: rho, witness[1]
+component main {public [X, R1, R2, b, c, C0, Cmsg, ek]} = BMuSig2(1);

@@ -6,6 +6,10 @@ edition = "2021"
 [lib]
 path = "lib.rs"
 
+[features]
+default = []
+metrics = []
+
 [dependencies]
 common = { path = "../../common" }
 
