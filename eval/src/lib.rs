@@ -1,19 +1,13 @@
 //! Evaluation Framework for Blind Signature Schemes
 //! 
-//! This crate provides benchmarking and evaluation tools for comparing:
+//! Benchmarking for:
 //! - BJB_BMuSig2 (Baby Jubjub + Groth16)  
-//! - BM_SB/Snowblind (secp256k1 polynomial blinding)
-//!
-//! Metrics measured:
-//! - E2E issuance time (protocol execution)
-//! - Off-chain signature verification time
-//! - On-chain gas costs (via real Anvil transactions)
+//! - Spartan BMuSig2 (secp256k1 + Spartan NIZK)
+//! - Snowblind (secp256k1 polynomial blinding)
 
-pub mod config;
-pub mod schemes;
-pub mod onchain;
-pub mod runner;
-pub mod output;
+pub mod results;
+pub mod bench_bjb;
+pub mod bench_spartan;
+pub mod bench_snowblind;
 
-pub use config::BenchmarkConfig;
-pub use runner::BenchmarkRunner;
+pub use results::{BenchmarkResult, aggregate_results};

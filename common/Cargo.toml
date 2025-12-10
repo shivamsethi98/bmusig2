@@ -7,21 +7,5 @@ edition = "2021"
 path = "lib.rs"
 
 [dependencies]
-# Async Runtime Traits
-async-trait = "0.1"
-
 # Serialization
 serde = { workspace = true }
-bincode = { workspace = true }
-
-# Cryptography Primitives (Arkworks)
-ark-ff = { workspace = true }
-ark-ec = { workspace = true }
-ark-std = { workspace = true }
-ark-secp256k1 = { workspace = true }
-ark-serialize = { workspace = true }
-
-# Hashing
-sha2 = { workspace = true }
-digest = "0.10"
-rand = { workspace = true }

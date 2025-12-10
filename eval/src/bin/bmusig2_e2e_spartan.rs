@@ -6,10 +6,12 @@
 //! 3. Verifies the signature using the ecrecover hack
 //! 4. Measures actual gas from transaction receipt
 //!
-//! Key differences from Snowblind:
-//! - BMuSig2 outputs a STANDARD Schnorr signature (R', s')
-//! - Verification is O(1) using ecrecover hack (~3-5K gas)
-//! - Uses Spartan NIZK for the blind issuance (expensive off-chain)
+//! Message Size Summary (secp256k1 uses 33-byte compressed points):
+//! - Init (User→Signers): C0 = 33 bytes (compressed ElGamal commitment)
+//! - Round1 (Signers→User): n × (R1 + R2) = n × 66 bytes
+//! - Round2 (User→Signers): c + b + pub_inputs_len + pub_inputs + proof = ~6KB+
+//! - Round3 (Signers→User): n × s_i = n × 32 bytes
+//! - Signature: R' + s' = 33 + 32 = 65 bytes
 
 use ethers::prelude::*;
 use ethers::providers::{Provider, Http};
@@ -32,6 +34,19 @@ use bmusig_spartan::ark_types::{
     PrimeField, UniformRand, Zero
 };
 use rand::rngs::OsRng;
+
+// ============================================================================
+// Size Constants for secp256k1
+// ============================================================================
+// secp256k1 uses 256-bit field, 33 bytes compressed (1 prefix + 32 x-coord)
+const SECP256K1_FIELD_SIZE: usize = 32;             // Field element
+const SECP256K1_SCALAR_SIZE: usize = 32;            // Scalar element
+const SECP256K1_POINT_COMPRESSED: usize = 33;       // 1 prefix + 32 x-coord
+
+// Spartan proof size is variable but typically 5-10KB for this circuit
+// Public inputs: 8 elements (X, R1, R2, b, c, C0, Cmsg, ek) = 8 × (64 or 32) bytes
+const SPARTAN_PUB_INPUTS_POINTS: usize = 5;         // X, R1, R2, C0, ek (5 points)
+const SPARTAN_PUB_INPUTS_SCALARS: usize = 3;        // b, c, Cmsg (3 scalars)
 
 abigen!(
     BMuSig2SpartanVerifierOptimized,
@@ -465,7 +480,88 @@ async fn main() -> anyhow::Result<()> {
     println!("   Deploy gas:       {}", deploy_gas);
     println!("   Verify gas:       {} ⬅️ O(1) ecrecover!", gas_used);
     println!("   TX hash:          {:?}", receipt.transaction_hash);
-    println!("   ════════════════════════════════════════\n");
+    println!("   ════════════════════════════════════════");
+    
+    // Message Size Analysis
+    println!("\n📏 MESSAGE SIZE ANALYSIS (secp256k1 + Spartan):");
+    println!("   ----------------------------------------");
+    
+    // Init: User sends C0 (ElGamal commitment)
+    let init_c0_size = SECP256K1_POINT_COMPRESSED;  // 33 bytes
+    println!("   Init (User→Signers):");
+    println!("      C0 (commitment): {} bytes", init_c0_size);
+    
+    // Round 1: Each signer sends (R1_i, R2_i) nonces
+    let round1_per_signer = 2 * SECP256K1_POINT_COMPRESSED;  // 66 bytes
+    let round1_total = num_signers * round1_per_signer;
+    println!("   Round1 (Signers→User):");
+    println!("      Per signer (R1, R2): {} bytes", round1_per_signer);
+    println!("      Total (n={}): {} bytes", num_signers, round1_total);
+    
+    // Round 2: User sends (c, b, pub_inputs, proof) to signers
+    // Parse from challenge_msg to get actual size
+    let round2_size = if let ProtocolMessage::Round1(payload) = &challenge_msg {
+        payload.len()
+    } else {
+        0
+    };
+    let round2_c = SECP256K1_SCALAR_SIZE;  // 32 bytes
+    let round2_b = SECP256K1_SCALAR_SIZE;  // 32 bytes
+    // Public inputs: 5 points (each 64 bytes uncompressed) + 3 scalars (each 32 bytes)
+    let pub_inputs_size = SPARTAN_PUB_INPUTS_POINTS * 2 * SECP256K1_FIELD_SIZE 
+                        + SPARTAN_PUB_INPUTS_SCALARS * SECP256K1_SCALAR_SIZE;
+    let proof_size = round2_size.saturating_sub(64 + 4 + pub_inputs_size);
+    
+    // Option A: C0 at Init
+    let round2_option_a = round2_size.saturating_sub(64);  // Subtract C0 point
+    // Option B: C0 at Round2 (current)
+    let round2_option_b = round2_size;
+    
+    println!("   Round2 (User→Signers):");
+    println!("      c (blinded challenge): {} bytes", round2_c);
+    println!("      b (nonce coeff): {} bytes", round2_b);
+    println!("      Public inputs: {} bytes", pub_inputs_size);
+    println!("      Proof (Spartan): ~{} bytes", proof_size);
+    println!("      Option A (C0 at Init): {} bytes", round2_option_a);
+    println!("      Option B (C0 at Round2): {} bytes", round2_option_b);
+    
+    // Round 3: Each signer sends partial signature s_i
+    let round3_per_signer = SECP256K1_SCALAR_SIZE;  // 32 bytes
+    let round3_total = num_signers * round3_per_signer;
+    println!("   Round3 (Signers→User):");
+    println!("      Per signer (s_i): {} bytes", round3_per_signer);
+    println!("      Total (n={}): {} bytes", num_signers, round3_total);
+    
+    // Final signature
+    let signature_size = SECP256K1_POINT_COMPRESSED + SECP256K1_SCALAR_SIZE;  // 65 bytes
+    println!("   Final Signature:");
+    println!("      R' (point): {} bytes", SECP256K1_POINT_COMPRESSED);
+    println!("      s' (scalar): {} bytes", SECP256K1_SCALAR_SIZE);
+    println!("      Total: {} bytes", signature_size);
+    
+    // Total communication
+    let total_option_a = init_c0_size + round1_total + round2_option_a + round3_total;
+    let total_option_b = round1_total + round2_option_b + round3_total;
+    println!("   ----------------------------------------");
+    println!("   TOTAL Communication:");
+    println!("      Option A (C0 at Init): {} bytes", total_option_a);
+    println!("      Option B (C0 at Round2): {} bytes", total_option_b);
+    println!("   ----------------------------------------");
+    
+    // Structured output for parsing
+    println!("\n📈 STRUCTURED OUTPUT:");
+    println!("SIZE|spartan|{}|init|{}|r1_per|{}|r1_total|{}|r2_optA|{}|r2_optB|{}|r3_per|{}|r3_total|{}|sig|{}|proof|{}",
+             num_signers, init_c0_size, round1_per_signer, round1_total,
+             round2_option_a, round2_option_b, round3_per_signer, round3_total,
+             signature_size, proof_size);
+    println!("TIME|spartan|{}|init_ms|{}|proof_ms|{}|issuance_ms|{}|gas|{}",
+             num_signers,
+             init_time.as_millis(),
+             proof_time.as_millis(),
+             issuance_time.as_millis(),
+             gas_used);
+    
+    println!("\n✅ BMuSig2 (Spartan) E2E test complete!");
     
     // Cleanup
     let _ = anvil_process.kill();

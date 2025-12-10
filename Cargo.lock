@@ -1130,17 +1130,7 @@ dependencies = [
 name = "common"
 version = "0.1.0"
 dependencies = [
- "ark-ec",
- "ark-ff",
- "ark-secp256k1",
- "ark-serialize",
- "ark-std",
- "async-trait",
- "bincode",
- "digest 0.10.7",
- "rand 0.8.5",
  "serde",
- "sha2",
 ]
 
 [[package]]

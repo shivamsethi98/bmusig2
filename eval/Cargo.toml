@@ -8,10 +8,6 @@ default = []
 metrics = ["bmusig_spartan/metrics", "bjb_bmusig2/metrics", "bm_sb/metrics"]
 
 [[bin]]
-name = "eval"
-path = "src/main.rs"
-
-[[bin]]
 name = "e2e_snowblind"
 path = "src/bin/snowblind_e2e.rs"
 
@@ -20,16 +16,16 @@ name = "e2e_spartan"
 path = "src/bin/bmusig2_e2e_spartan.rs"
 
 [[bin]]
-name = "bench_all"
-path = "src/bin/bench_all.rs"
-
-[[bin]]
 name = "e2e_bjb"
 path = "src/bin/bmusig2_e2e_bjb.rs"
 
 [[bin]]
-name = "benchmark_runner"
-path = "src/bin/benchmark_runner.rs"
+name = "benchmark"
+path = "src/bin/benchmark.rs"
+
+[[bin]]
+name = "gas_benchmark"
+path = "src/bin/gas_benchmark.rs"
 
 [dependencies]
 # Internal scheme crates

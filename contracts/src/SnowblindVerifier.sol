@@ -4,44 +4,27 @@ pragma solidity ^0.8.20;
 import "./EcrecoverEcMul.sol";
 
 /**
- * @title SnowblindVerifierOptimized
- * @notice Gas-optimized Snowblind (BM_SB) verification using ecrecover precompile
- * @dev Replaces O(n) expensive ecMul calls with witness-based ecmulVerify
+ * @title SnowblindVerifier
+ * @notice Snowblind (BM_SB) signature verification using ecrecover precompile for ecMul
+ * @dev Uses ecrecover trick to verify EC scalar multiplications (same as using precompile)
  *
  * ## Verification Equation (from CCS'24 paper)
  *
  *   g^z̄ · h^ȳ = R̄ · Π(pk_i^{c̄_i + ȳ³})
  *
- * ## Optimization Strategy
+ * ## How ecrecover is used as ecMul precompile
  *
- * Instead of computing EC multiplications on-chain, caller provides witnesses:
- *   - (gzX, gzY): claimed g^z̄
- *   - (hyX, hyY): claimed h^ȳ  
- *   - (pkExpX[i], pkExpY[i]): claimed pk_i^{c̄_i + ȳ³} for each signer
+ * secp256k1 has no native ecMul precompile, but ecrecover (0x01) can verify:
+ *   ecrecover(0, v, r, s=r*k) returns address(k * Point(r,y))
  *
- * ## Gas Comparison (for n signers)
+ * Caller provides witness points, contract verifies via ecrecover:
+ *   - (gzX, gzY): g^z̄ verified via ecmulVerify(G, z̄, witness)
+ *   - (hyX, hyY): h^ȳ verified via ecmulVerify(H, ȳ, witness)
+ *   - (pkExpX[i], pkExpY[i]): pk_i^{c̄_i + ȳ³} verified via ecmulVerify
  *
- * | Operation              | Original               | Optimized              |
- * |------------------------|------------------------|------------------------|
- * | g^z̄ computation       | ~300,000 gas           | ~3,000 gas             |
- * | h^ȳ computation        | ~300,000 gas           | ~3,000 gas             |
- * | n × pk^exp             | n × ~300,000 gas       | n × ~3,000 gas         |
- * | EC additions           | (n+2) × ~15,000 gas    | (n+2) × ~4,500 gas     |
- * | **Total (n=3)**        | **~1,200,000 gas**     | **~30,000 gas**        |
- * | **Total (n=10)**       | **~3,400,000 gas**     | **~60,000 gas**        |
- *
- * ## API Change
- *
- * Caller must compute all witness points off-chain and pass them to verify().
- * For n signers, this requires (n+2) witness points.
- *
- * ## Security Note
- *
- * TODO: Consider adding isOnCurve validation for witness points in production.
- * Invalid witnesses will fail the final equality check (LHS != RHS), but explicit
- * validation adds defense-in-depth (~2K gas per point, totaling 2K*(n+2) extra gas).
+ * ## Complexity: O(n) for n signers (no key aggregation)
  */
-contract SnowblindVerifierOptimized {
+contract SnowblindVerifier {
     using EcrecoverEcMul for *;
 
     // secp256k1 curve parameters

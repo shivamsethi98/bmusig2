@@ -913,7 +913,7 @@ mod tests {
         // Run protocol
         // Step 1: User sends Init
         let init_msg = user.next_step(&[]).unwrap().unwrap();
-        assert!(matches!(init_msg, ProtocolMessage::Init));
+        assert!(matches!(init_msg, ProtocolMessage::Init(_)));
         
         // Step 2: Signers respond with nonces
         let resp1 = signer1.handle_step(&init_msg).unwrap();
