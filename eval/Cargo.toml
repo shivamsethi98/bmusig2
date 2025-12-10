@@ -12,20 +12,20 @@ name = "eval"
 path = "src/main.rs"
 
 [[bin]]
-name = "snowblind_e2e"
+name = "e2e_snowblind"
 path = "src/bin/snowblind_e2e.rs"
 
 [[bin]]
-name = "bmusig2_e2e"
-path = "src/bin/bmusig2_e2e.rs"
+name = "e2e_spartan"
+path = "src/bin/bmusig2_e2e_spartan.rs"
 
 [[bin]]
 name = "bench_all"
 path = "src/bin/bench_all.rs"
 
 [[bin]]
-name = "bjb_bmusig2_e2e"
-path = "src/bin/bjb_bmusig2_e2e.rs"
+name = "e2e_bjb"
+path = "src/bin/bmusig2_e2e_bjb.rs"
 
 [[bin]]
 name = "benchmark_runner"

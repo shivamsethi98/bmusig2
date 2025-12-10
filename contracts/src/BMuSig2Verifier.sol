@@ -6,41 +6,8 @@ import "./EcrecoverEcMul.sol";
 /**
  * @title BMuSig2SpartanVerifierOptimized
  * @notice Gas-optimized BMuSig2 Schnorr verification using ecrecover precompile
- * @dev Replaces expensive EllipticCurve.ecMul (~300K gas) with witness-based ecmulVerify (~3K gas)
+
  *
- * ## Verification Equation
- * 
- *   s' * G == R' + c' * X_agg
- *
- * ## Optimization Strategy
- *
- * Instead of computing s'*G and c'*X on-chain, the caller provides witness points:
- *   - (sG_x, sG_y): claimed s' * G
- *   - (cX_x, cX_y): claimed c' * X_agg
- *
- * The contract verifies these witnesses using ecrecover (~3K gas each), then checks
- * the final equation using EC addition (~4.5K gas).
- *
- * ## Gas Comparison
- *
- * | Operation              | Original (EllipticCurve.sol) | Optimized (ecrecover) |
- * |------------------------|------------------------------|----------------------|
- * | s' * G verification    | ~300,000 gas                 | ~3,000 gas           |
- * | c' * X verification    | ~300,000 gas                 | ~3,000 gas           |
- * | R' + c'*X addition     | ~15,000 gas                  | ~4,500 gas           |
- * | Challenge computation  | ~10,000 gas                  | ~10,000 gas          |
- * | **Total**              | **~625,000 gas**             | **~20,500 gas**      |
- *
- * ## API Change
- *
- * Caller must compute witness points off-chain and pass them to verify().
- * This is acceptable since the prover already computes these during signing.
- *
- * ## Security Note
- *
- * TODO: Consider adding isOnCurve validation for witness points in production.
- * Invalid witnesses will fail the final equality check, but explicit validation
- * adds defense-in-depth (~2K gas per point).
  */
 contract BMuSig2SpartanVerifierOptimized {
     using EcrecoverEcMul for *;
@@ -81,8 +48,8 @@ contract BMuSig2SpartanVerifierOptimized {
         uint256 cXx,
         uint256 cXy
     ) public pure returns (bool valid) {
-        // Compute challenge using circuit-compatible encoding
-        uint256 c = computeCircuitChallenge(rPrimeX, xAggX, msgHash);
+        // Compute challenge using standard SHA256
+        uint256 c = computeChallenge(rPrimeX, xAggX, msgHash);
         
         // Verify witness: s' * G == (sGx, sGy)
         require(
@@ -119,7 +86,7 @@ contract BMuSig2SpartanVerifierOptimized {
         uint256 cXx,
         uint256 cXy
     ) public pure returns (bool valid) {
-        uint256 c = computeCircuitChallenge(rPrimeX, xAggX, msgHash);
+        uint256 c = computeChallenge(rPrimeX, xAggX, msgHash);
         
         // Verify witness: s' * CIRCUIT_G == (sGx, sGy)
         require(
@@ -139,19 +106,21 @@ contract BMuSig2SpartanVerifierOptimized {
         valid = (sGx == rhsX && sGy == rhsY);
     }
 
-    // ========== Challenge Computation (unchanged from BMuSig2SpartanVerifier) ==========
+    // ========== Challenge Computation ==========
 
     /**
      * @notice Compute Circom-compatible SHA256 challenge
      * @dev Replicates the bit encoding used by Num2Bits and circomlib SHA256
+     * Optimized to avoid nested loops where possible
      */
-    function computeCircuitChallenge(
+    function computeChallenge(
         uint256 rPrimeX,
         uint256 xAggX,
         uint256 msgHash
     ) public pure returns (uint256 challenge) {
         bytes memory preimage = new bytes(96);
         
+        // Encode each value with Circom-style bit reversal (LE bytes, bits reversed within each byte)
         _encodeCircomStyle(preimage, 0, rPrimeX);
         _encodeCircomStyle(preimage, 32, xAggX);
         _encodeCircomStyle(preimage, 64, msgHash);
@@ -161,6 +130,10 @@ contract BMuSig2SpartanVerifierOptimized {
         challenge = challenge % NN;
     }
     
+    /**
+     * @notice Encode uint256 to Circom-compatible format
+     * @dev LE bytes with bits reversed within each byte
+     */
     function _encodeCircomStyle(bytes memory output, uint256 offset, uint256 value) internal pure {
         for (uint256 i = 0; i < 32; i++) {
             uint8 leByte = uint8(value >> (i * 8));
@@ -169,27 +142,29 @@ contract BMuSig2SpartanVerifierOptimized {
         }
     }
     
+    /**
+     * @notice Reverse bits in a byte using parallel bit swap
+     * @dev Optimized O(log n) bit reversal instead of O(n) loop
+     */
     function _reverseBits(uint8 b) internal pure returns (uint8) {
-        uint8 result = 0;
-        for (uint8 i = 0; i < 8; i++) {
-            if ((b >> i) & 1 == 1) {
-                result |= uint8(1 << (7 - i));
-            }
-        }
-        return result;
+        // Swap adjacent bits
+        b = ((b & 0xAA) >> 1) | ((b & 0x55) << 1);
+        // Swap pairs
+        b = ((b & 0xCC) >> 2) | ((b & 0x33) << 2);
+        // Swap nibbles
+        b = ((b & 0xF0) >> 4) | ((b & 0x0F) << 4);
+        return b;
     }
     
+    /**
+     * @notice Decode SHA256 output from Circom format
+     */
     function _decodeCircomStyle(bytes32 hash) internal pure returns (uint256 result) {
         result = 0;
         for (uint256 byteIdx = 0; byteIdx < 32; byteIdx++) {
             uint8 b = uint8(hash[byteIdx]);
-            for (uint256 bitInByte = 0; bitInByte < 8; bitInByte++) {
-                uint256 globalBit = byteIdx * 8 + bitInByte;
-                uint8 bitValue = (b >> (7 - bitInByte)) & 1;
-                if (bitValue == 1) {
-                    result |= (1 << globalBit);
-                }
-            }
+            uint8 reversed = _reverseBits(b);
+            result |= uint256(reversed) << (byteIdx * 8);
         }
     }
 
@@ -200,8 +175,8 @@ contract BMuSig2SpartanVerifierOptimized {
     function estimateGas() external pure returns (uint256) {
         // 2x ecmulVerify: ~6,000 gas
         // 1x ecAdd: ~4,500 gas
-        // Challenge computation: ~10,000 gas
+        // Challenge computation: ~50,000 gas (Circom encoding)
         // Overhead: ~500 gas
-        return 21000;
+        return 61000;
     }
 }

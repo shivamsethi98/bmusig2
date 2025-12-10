@@ -34,11 +34,11 @@ use bmusig_spartan::ark_types::{
 use rand::rngs::OsRng;
 
 abigen!(
-    BMuSig2SpartanVerifier,
+    BMuSig2SpartanVerifierOptimized,
     r#"[
-        function verify(uint256 xAggX, uint256 xAggY, uint256 rPrimeX, uint256 rPrimeY, uint256 sPrime, uint256 msgHash) external pure returns (bool valid)
-        function verifyWithCircuitGenerator(uint256 xAggX, uint256 xAggY, uint256 rPrimeX, uint256 rPrimeY, uint256 sPrime, uint256 msgHash) external pure returns (bool valid)
-        function computeCircuitChallenge(uint256 rPrimeX, uint256 xAggX, uint256 msgHash) external pure returns (uint256 challenge)
+        function verify(uint256 xAggX, uint256 xAggY, uint256 rPrimeX, uint256 rPrimeY, uint256 sPrime, uint256 msgHash, uint256 sGx, uint256 sGy, uint256 cXx, uint256 cXy) external pure returns (bool valid)
+        function verifyWithCircuitGenerator(uint256 xAggX, uint256 xAggY, uint256 rPrimeX, uint256 rPrimeY, uint256 sPrime, uint256 msgHash, uint256 sGx, uint256 sGy, uint256 cXx, uint256 cXy) external pure returns (bool valid)
+        function computeChallenge(uint256 rPrimeX, uint256 xAggX, uint256 msgHash) external pure returns (uint256 challenge)
     ]"#
 );
 
@@ -145,6 +145,74 @@ fn compute_agg_pubkey(pubkeys: &[Affine]) -> Projective {
         agg += pk.into_group() * a_i;
     }
     agg
+}
+
+/// Compute Circom-compatible challenge: c' = SHA256(R'.x || X.x || msgHash) mod N
+/// This matches the contract's computeChallenge with Circom-style bit encoding
+fn compute_challenge(r_prime: &Affine, x_agg: &Affine, msg_hash: &[u8; 32]) -> Fr {
+    let r_x = r_prime.x().expect("R' at infinity");
+    let x_x = x_agg.x().expect("X_agg at infinity");
+    
+    // Convert field elements to little-endian bytes
+    let mut r_x_bytes = [0u8; 32];
+    let mut x_x_bytes = [0u8; 32];
+    
+    let mut r_buf = Vec::new();
+    let mut x_buf = Vec::new();
+    r_x.serialize_compressed(&mut r_buf).unwrap();
+    x_x.serialize_compressed(&mut x_buf).unwrap();
+    
+    r_x_bytes[..r_buf.len()].copy_from_slice(&r_buf);
+    x_x_bytes[..x_buf.len()].copy_from_slice(&x_buf);
+    
+    // Reverse bits within each byte (Circom-style encoding)
+    fn reverse_bits(b: u8) -> u8 {
+        let mut result = 0u8;
+        for i in 0..8 {
+            if (b >> i) & 1 == 1 {
+                result |= 1 << (7 - i);
+            }
+        }
+        result
+    }
+    
+    fn encode_circom_style(bytes: &[u8; 32]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            out[i] = reverse_bits(bytes[i]);
+        }
+        out
+    }
+    
+    // Create preimage with Circom-style encoding
+    let mut preimage = [0u8; 96];
+    preimage[0..32].copy_from_slice(&encode_circom_style(&r_x_bytes));
+    preimage[32..64].copy_from_slice(&encode_circom_style(&x_x_bytes));
+    preimage[64..96].copy_from_slice(&encode_circom_style(msg_hash));
+    
+    let hash_result = Sha256::digest(&preimage);
+    
+    // Decode from Circom style
+    fn decode_circom_style(hash: &[u8; 32]) -> [u8; 32] {
+        let mut result = [0u8; 32];
+        for byte_idx in 0..32 {
+            let b = hash[byte_idx];
+            for bit_in_byte in 0..8 {
+                let global_bit = byte_idx * 8 + bit_in_byte;
+                let bit_value = (b >> (7 - bit_in_byte)) & 1;
+                if bit_value == 1 {
+                    result[global_bit / 8] |= 1 << (global_bit % 8);
+                }
+            }
+        }
+        result
+    }
+    
+    let hash_bytes: [u8; 32] = hash_result.into();
+    let decoded = decode_circom_style(&hash_bytes);
+    
+    // Convert to Fr (mod N) - little-endian
+    Fr::from_le_bytes_mod_order(&decoded)
 }
 
 /// Create signers with random keys
@@ -302,7 +370,7 @@ async fn main() -> anyhow::Result<()> {
     let client = Arc::new(SignerMiddleware::new(provider.clone(), wallet));
     
     // Read and deploy contract bytecode - use workspace root to get absolute path
-    let contract_path = format!("{}/contracts/out/BMuSig2SpartanVerifier.sol/BMuSig2SpartanVerifier.json", workspace_root);
+    let contract_path = format!("{}/contracts/out/BMuSig2Verifier.sol/BMuSig2SpartanVerifierOptimized.json", workspace_root);
     let contract_json = std::fs::read_to_string(&contract_path)
         .map_err(|e| anyhow::anyhow!("Failed to read contract at {}: {}", contract_path, e))?;
     let bytecode = extract_bytecode(&contract_json)?;
@@ -320,15 +388,33 @@ async fn main() -> anyhow::Result<()> {
     println!("   Deploy gas: {}", deploy_gas);
     
     // ========== Step 3: Call on-chain verification ==========
-    println!("\n🔍 Step 3: Calling on-chain verification (circuit-compatible)...");
+    println!("\n🔍 Step 3: Calling on-chain verification (optimized ecrecover)...");
     
-    // Compute msg_hash the same way the circuit does: SHA256(witness_data) with Circom encoding
+    // Compute msg_hash - use LE to match Circom encoding
     let msg_hash = compute_msg_hash(message);
     let msg_hash_u256 = U256::from_little_endian(&msg_hash);
     
     println!("   msg_hash (LE): 0x{:064x}", msg_hash_u256);
     
-    let contract = BMuSig2SpartanVerifier::new(contract_addr, client.clone());
+    // Compute challenge c' matching Circom-style encoding
+    let challenge = compute_challenge(&r_prime_affine, &x_agg_affine, &msg_hash);
+    println!("   challenge c': 0x{:064x}", fr_to_u256(&challenge));
+    
+    // Compute witness points for ecrecover optimization
+    let g = circuit_generator();
+    let s_g: Projective = g * s_prime;  // s' * G
+    let c_x: Projective = x_agg * challenge;  // c' * X_agg
+    
+    let s_g_affine = s_g.into_affine();
+    let c_x_affine = c_x.into_affine();
+    
+    let (s_g_x, s_g_y) = point_to_u256(&s_g_affine);
+    let (c_x_x, c_x_y) = point_to_u256(&c_x_affine);
+    
+    println!("   Witness s'*G: (0x{:064x}, 0x{:064x})", s_g_x, s_g_y);
+    println!("   Witness c'*X: (0x{:064x}, 0x{:064x})", c_x_x, c_x_y);
+    
+    let contract = BMuSig2SpartanVerifierOptimized::new(contract_addr, client.clone());
     
     // Use verifyWithCircuitGenerator since BMuSig2 uses the circuit's generator point
     let verify_start = std::time::Instant::now();
@@ -339,6 +425,10 @@ async fn main() -> anyhow::Result<()> {
         r_y,
         s_u256,
         msg_hash_u256,
+        s_g_x,
+        s_g_y,
+        c_x_x,
+        c_x_y,
     ).call().await;
     let verify_time = verify_start.elapsed();
     
@@ -353,6 +443,10 @@ async fn main() -> anyhow::Result<()> {
         r_y,
         s_u256,
         msg_hash_u256,
+        s_g_x,
+        s_g_y,
+        c_x_x,
+        c_x_y,
     );
     
     let pending = call.send().await?;
