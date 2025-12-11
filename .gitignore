@@ -49,3 +49,4 @@ DEBUGGING_LOG.md
 *.png
 *.pdf
 *.csv
+/docs
