@@ -13,8 +13,7 @@ use num_traits::Num;
 /// q = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 const SECQ_PRIME: &str = "115792089237316195423570985008687907852837564279074904382605163141518161494337";
 
-/// Number of 32-bit limbs per field element (256 bits / 32 = 8 limbs)
-const N32: usize = 8;
+
 
 /// Error type for witness calculation
 #[derive(Debug)]

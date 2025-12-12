@@ -19,9 +19,8 @@ use crate::helpers::*;
 
 use ark_secp256k1::{Affine, Fr, Projective};
 use ark_ff::{PrimeField, UniformRand};
-use ark_ec::{AffineRepr, CurveGroup, PrimeGroup};
+use ark_ec::{AffineRepr, CurveGroup};
 use ark_std::Zero;
-use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
 use sha2::{Digest, Sha256};
 use rand::rngs::OsRng;
 
@@ -617,7 +616,6 @@ fn coord_to_le_bytes(fe: &ark_secp256k1::Fq) -> [u8; 32] {
 /// Num2Bits outputs bit[i] = (n >> i) & 1, so bit[0] = LSB
 /// These bits are fed to SHA256 where in[0] becomes MSB of byte[0]
 fn compute_challenge_circuit(r_prime: &Projective, x_agg: &Projective, msg_hash: &[u8; 32]) -> Fr {
-    use ark_ff::BigInteger;
     
     let r_prime_affine = r_prime.into_affine();
     let x_agg_affine = x_agg.into_affine();

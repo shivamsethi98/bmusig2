@@ -1,5 +1,4 @@
 use ark_secp256k1::{Affine, Projective, Fq};
-use ark_ec::{AffineRepr, CurveGroup, PrimeGroup};
 use ark_ff::PrimeField;
 use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
 use num_bigint::BigUint;
