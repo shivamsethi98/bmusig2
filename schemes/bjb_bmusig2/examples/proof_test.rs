@@ -76,8 +76,8 @@ async fn main() {
     let r2_agg = aggregate_nonces(&r2s);
     println!("Nonces aggregated");
 
-    // Prepare message (8 witness elements)
-    let witness_data: Vec<BN254Fr> = (0..8)
+    // Prepare message (1 witness elements)
+    let witness_data: Vec<BN254Fr> = (0..1)
         .map(|i| BN254Fr::from(i as u64 + 100))
         .collect();
     let hasher = PoseidonHasher::new();
@@ -131,11 +131,22 @@ async fn main() {
 
     // Generate proof
     let prove_start = Instant::now();
-    let (proof, circuit_inputs) = nizk::prove(&base_path, &public_inputs, &witness)
+    let (proof, circuit_inputs, prove_metrics) = nizk::prove(&base_path, &public_inputs, &witness)
         .expect("Proof generation failed");
     let prove_time = prove_start.elapsed();
     
     println!("✓ Proof generated in {:?}", prove_time);
+    println!("  Circuit metrics:");
+    println!("    - Num constraints: {}", prove_metrics.num_constraints);
+    println!("    - Num public inputs: {}", prove_metrics.num_public_inputs);
+    println!("  Timing breakdown:");
+    println!("    - Circuit load: {:?}", prove_metrics.circuit_load_time);
+    println!("    - Input build: {:?}", prove_metrics.input_build_time);
+    println!("    - Key generation: {:?}", prove_metrics.key_gen_time);
+    println!("    - Witness generation: {:?}", prove_metrics.witness_gen_time);
+    println!("    - Constraint check: {:?}", prove_metrics.constraint_check_time);
+    println!("    - Groth16 prove (ONLY): {:?}", prove_metrics.groth16_prove_time);
+    println!("    - Post-verify: {:?}", prove_metrics.verify_time);
     
     // Proof size
     let proof_bytes = proof.to_bytes().expect("Serialization failed");
@@ -147,11 +158,12 @@ async fn main() {
     println!("\n--- Phase 5: Verification ---");
     
     let verify_start = Instant::now();
-    let valid = nizk::verify(&circuit_inputs, &proof).expect("Verification error");
+    let (valid, verify_metrics) = nizk::verify(&circuit_inputs, &proof).expect("Verification error");
     let verify_time = verify_start.elapsed();
     
     if valid {
         println!("✓ Proof verified in {:?}", verify_time);
+        println!("    - Groth16 verify (ONLY): {:?}", verify_metrics.groth16_verify_time);
     } else {
         println!("✗ Proof verification FAILED");
         std::process::exit(1);
@@ -182,18 +194,7 @@ async fn main() {
     // ========================================================================
     println!("\n--- Phase 7: Final Schnorr Verification ---");
     
-    // The final signature (R', s') should verify as: g^s' = R' * X^c'
-    // where R' is the blinded nonce and c' = H(R', X, msg)
-    // Note: The user's R' includes blinding factors, so we need the user's R'
-    // Actually, for verification we use the UNBLINDED signature with the standard R
-    // Let's verify using verify_signature which computes c = H(R.x, X.x, msg)
-    
-    // For the blinded protocol, the final signature is (R', s') where:
-    // - R' = g^α * X^β * R (user's blinded R)
-    // - s' = s + α (unblinded s)
-    // Verification: g^s' = R' * X^c' where c' = H(R', X, msg)
-    
-    // We need to compute R' = alpha*G + beta*X + R
+
     let alpha = user.get_alpha().expect("alpha should be set");
     let beta = user.get_beta().expect("beta should be set");
     let alpha_bjb = bn254_to_bjb(&alpha);
@@ -204,7 +205,7 @@ async fn main() {
     let r_prime = point_add(&point_add(&r_eff, &alpha_g), &beta_x);
     let r_prime_affine = to_affine(&r_prime);
 
-    // Manual verification: check g^s = R' + c'*X
+
     let hasher = PoseidonHasher::new();
     let c_prime = hasher.hash3(&r_prime_affine.x, &x_agg.x, &msg);
     let c_prime_bjb = bn254_to_bjb(&c_prime);

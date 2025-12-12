@@ -84,12 +84,6 @@ contract SnowblindVerifier {
         require(n == pkExpWitnessesX.length && n == pkExpWitnessesY.length, "Witness array mismatch");
         require(n > 0 && n <= MAX_SIGNERS, "Invalid signer count");
         
-        // Compute aggregated public key K̄ = Σpk_i
-        (uint256 kBarX, uint256 kBarY) = (pubKeyXs[0], pubKeyYs[0]);
-        for (uint256 i = 1; i < n; i++) {
-            (kBarX, kBarY) = EcrecoverEcMul.ecAdd(kBarX, kBarY, pubKeyXs[i], pubKeyYs[i]);
-        }
-        
         // Compute ȳ³ mod N
         uint256 yBarCubed = mulmod(mulmod(yBar, yBar, NN), yBar, NN);
         
@@ -115,14 +109,18 @@ contract SnowblindVerifier {
         uint256 rhsX = rBarX;
         uint256 rhsY = rBarY;
         
+        // Compute domain separator: SHA256("DOMAIN_BM_SB")
+        bytes32 domain = sha256("DOMAIN_BM_SB");
+        
         for (uint256 i = 0; i < n; i++) {
-            // Compute challenge on-chain: c̄_i = SHA256(K̄, pk_i, R̄, m) mod N
+            // Compute challenge on-chain: c̄_i = SHA256(domain, pks, pk_i, m, R̄) mod N
+            // Matches Python: H_sig(pks, pk, m, R_bar)
             uint256 challenge = uint256(sha256(abi.encodePacked(
-                "BM_SB/Sig",
-                kBarX, kBarY,
+                domain,
+                _encodePubKeys(pubKeyXs, pubKeyYs),
                 pubKeyXs[i], pubKeyYs[i],
-                rBarX, rBarY,
-                message
+                message,
+                rBarX, rBarY
             ))) % NN;
             
             // Compute exponent = c̄_i + ȳ³ (mod N)
@@ -156,5 +154,27 @@ contract SnowblindVerifier {
      */
     function getGeneratorH() external view returns (uint256, uint256) {
         return (HX, HY);
+    }
+    
+    /**
+     * @notice Encode all public keys as bytes (for hash preimage)
+     * @dev Matches Python's serialize(pks) which encodes each point as (x, y)
+     */
+    function _encodePubKeys(
+        uint256[] calldata pubKeyXs,
+        uint256[] calldata pubKeyYs
+    ) internal pure returns (bytes memory) {
+        uint256 n = pubKeyXs.length;
+        bytes memory result = new bytes(n * 64); // 32 bytes for x + 32 bytes for y per key
+        
+        for (uint256 i = 0; i < n; i++) {
+            // Encode each coordinate as 32-byte big-endian
+            for (uint256 j = 0; j < 32; j++) {
+                result[i * 64 + j] = bytes1(uint8(pubKeyXs[i] >> (8 * (31 - j))));
+                result[i * 64 + 32 + j] = bytes1(uint8(pubKeyYs[i] >> (8 * (31 - j))));
+            }
+        }
+        
+        return result;
     }
 }

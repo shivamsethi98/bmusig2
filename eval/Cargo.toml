@@ -19,13 +19,6 @@ path = "src/bin/bmusig2_e2e_spartan.rs"
 name = "e2e_bjb"
 path = "src/bin/bmusig2_e2e_bjb.rs"
 
-[[bin]]
-name = "benchmark"
-path = "src/bin/benchmark.rs"
-
-[[bin]]
-name = "gas_benchmark"
-path = "src/bin/gas_benchmark.rs"
 
 [dependencies]
 # Internal scheme crates

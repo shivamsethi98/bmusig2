@@ -24,24 +24,9 @@ use bjb_bmusig2::protocol::{
     scalar_mul, point_add, to_affine,
 };
 use bjb_bmusig2::poseidon::PoseidonHasher;
-use bjb_bmusig2::nizk::{self, BJBPoint, BJBPublicInputs, BJBWitness};
+use bjb_bmusig2::nizk::{self, BJBPoint, BJBPublicInputs, BJBWitness, ProveMetrics, VerifyMetrics};
 
-// ============================================================================
-// Size Constants for BJB (Baby Jubjub on BN254)
-// ============================================================================
-// Baby Jubjub uses BN254's Fr (254-bit) for coordinates, fits in 32 bytes
-const BJB_FIELD_ELEMENT_SIZE: usize = 32;           // BN254 Fr
-const BJB_POINT_UNCOMPRESSED_SIZE: usize = 64;      // x + y coordinates
-const BJB_SCALAR_SIZE: usize = 32;                  // BJB scalar field (251-bit)
 
-// Groth16 proof size: 2×G1 + 1×G2 compressed = 2×32 + 64 = 128 bytes
-const GROTH16_PROOF_SIZE: usize = 128;              // Actual ark-groth16 compressed size
-
-// Suppress unused constant warnings (kept for documentation)
-const _: usize = BJB_FIELD_ELEMENT_SIZE;
-const _: usize = BJB_POINT_UNCOMPRESSED_SIZE;
-const _: usize = BJB_SCALAR_SIZE;
-const _: usize = GROTH16_PROOF_SIZE;
 
 #[tokio::main]
 async fn main() {
@@ -73,63 +58,6 @@ async fn main() {
         nizk::init_circuit(&base_path).expect("Failed to initialize circuit");
     }
 
-    // ========================================================================
-    // Message Size Computation (computed once, valid for all trials)
-    // ========================================================================
-    println!("\n📏 MESSAGE SIZE ANALYSIS (BJB + Groth16):");
-    println!("   ----------------------------------------");
-    
-    // Init: User sends C0 (commitment point) to signers
-    // In BJB, C0 = g^ρ is a Baby Jubjub point (64 bytes uncompressed)
-    // This matches the paper: "User commits C = Enc(m, α, β)" at Init
-    let init_c0_size = BJB_POINT_UNCOMPRESSED_SIZE;  // 64 bytes (x, y)
-    println!("   Init (User→Signers):");
-    println!("      C0 (commitment): {} bytes", init_c0_size);
-    
-    // Round 1: Each signer sends (R1_i, R2_i) nonces
-    let round1_per_signer = 2 * BJB_POINT_UNCOMPRESSED_SIZE;  // 128 bytes
-    let round1_total = num_signers * round1_per_signer;
-    println!("   Round1 (Signers→User):");
-    println!("      Per signer (R1, R2): {} bytes", round1_per_signer);
-    println!("      Total (n={}): {} bytes", num_signers, round1_total);
-    
-    // Round 2: User sends (b, c, proof, public_inputs) to signers
-    // C0 is already sent at Init, so public_inputs excludes C0
-    // Public inputs WITHOUT C0: 13 elements (6 points - C0 + 3 scalars = 11 coords + 3 scalars - 2 for C0 = 13)
-    let round2_b = BJB_SCALAR_SIZE;                            // 32 bytes
-    let round2_c = BJB_SCALAR_SIZE;                            // 32 bytes
-    let round2_proof = GROTH16_PROOF_SIZE;                     // 128 bytes
-    let round2_pub_inputs_without_c0 = 13 * BJB_FIELD_ELEMENT_SIZE;  // 416 bytes (13 × 32)
-    
-    // C0 sent at Init, Round2 excludes C0
-    let round2_size = round2_b + round2_c + round2_proof + round2_pub_inputs_without_c0;
-    
-    println!("   Round2 (User→Signers):");
-    println!("      b (nonce coeff): {} bytes", round2_b);
-    println!("      c (blinded challenge): {} bytes", round2_c);
-    println!("      π (Groth16 proof): {} bytes", round2_proof);
-    println!("      Public inputs (excl C0): {} bytes", round2_pub_inputs_without_c0);
-    println!("      Total Round2: {} bytes", round2_size);
-    
-    // Round 3: Each signer sends partial signature s_i
-    let round3_per_signer = BJB_SCALAR_SIZE;  // 32 bytes
-    let round3_total = num_signers * round3_per_signer;
-    println!("   Round3 (Signers→User):");
-    println!("      Per signer (s_i): {} bytes", round3_per_signer);
-    println!("      Total (n={}): {} bytes", num_signers, round3_total);
-    
-    // Final signature: (R', s')
-    let signature_size = BJB_POINT_UNCOMPRESSED_SIZE + BJB_SCALAR_SIZE;  // 96 bytes
-    println!("   Final Signature:");
-    println!("      R' (point): {} bytes", BJB_POINT_UNCOMPRESSED_SIZE);
-    println!("      s' (scalar): {} bytes", BJB_SCALAR_SIZE);
-    println!("      Total: {} bytes", signature_size);
-    
-    // Total communication
-    let total_communication = init_c0_size + round1_total + round2_size + round3_total;
-    println!("   ----------------------------------------");
-    println!("   TOTAL Communication: {} bytes", total_communication);
-    println!("   ----------------------------------------\n");
 
     // ========================================================================
     // Protocol Execution (timing benchmarks)
@@ -138,6 +66,8 @@ async fn main() {
     let mut total_verify = std::time::Duration::new(0, 0);
     let mut total_proof_gen = std::time::Duration::new(0, 0);
     let mut total_proof_ver = std::time::Duration::new(0, 0);
+    let mut last_prove_metrics: Option<ProveMetrics> = None;
+    let mut last_verify_metrics: Option<VerifyMetrics> = None;
 
     for i in 0..trials {
         if trials > 1 { println!("Trial {}/{}", i + 1, trials); }
@@ -205,27 +135,24 @@ async fn main() {
         };
 
         let prove_start = Instant::now();
-        let (proof, circuit_inputs) = nizk::prove(&base_path, &public_inputs, &witness).expect("Prove failed");
-        let prove_time = prove_start.elapsed();
-        total_proof_gen += prove_time;
+        let (proof, circuit_inputs, prove_metrics) = nizk::prove(&base_path, &public_inputs, &witness).expect("Prove failed");
+        let _prove_time = prove_start.elapsed();
+        total_proof_gen += prove_metrics.groth16_prove_time;
+        last_prove_metrics = Some(prove_metrics);
 
-        // Verify actual proof size on first trial
-        if i == 0 {
-            let proof_bytes = proof.to_bytes().unwrap();
-            println!("📊 Actual Proof Size: {} bytes (expected: {})", proof_bytes.len(), GROTH16_PROOF_SIZE);
-        }
 
-        // Signer verification (part of issuance)
-        let verify_start = Instant::now();
-        let valid = nizk::verify(&circuit_inputs, &proof).expect("Verify failed");
-        let verify_time = verify_start.elapsed();
-        total_proof_ver += verify_time;
-        assert!(valid);
-
-        // Partial Signatures
+        // Signer verification - each signer verifies independently (part of issuance)
+        // This is correct protocol behavior: user sends proof to all signers, each verifies
         for signer in signers.iter_mut() {
             signer.set_key_agg_coeff(&public_keys);
+            
+            let (valid, verify_metrics) = nizk::verify(&circuit_inputs, &proof).expect("Verify failed");
+            total_proof_ver += verify_metrics.groth16_verify_time;
+            last_verify_metrics = Some(verify_metrics);
+            assert!(valid, "Signer proof verification failed");
         }
+
+        // Partial Signatures - signers sign after verifying
         let partial_sigs: Vec<BJBFr> = signers.iter().map(|s| s.partial_sign(&b, &c)).collect();
         
         // User Finalization
@@ -261,21 +188,30 @@ async fn main() {
     println!("   ============================================");
     println!("   Issuance Time (Total): {:?}", total_issuance / trials as u32);
     println!("      └─ Proof Generation: {:?}", total_proof_gen / trials as u32);
-    println!("      └─ Proof Verification: {:?}", total_proof_ver / trials as u32);
+    println!("      └─ Proof Verification(by all signers): {:?}", total_proof_ver / trials as u32);
     println!("   Verification Time (off-chain): {:?}", total_verify / trials as u32);
-    
-    // Structured output for parsing
-    println!("\n📈 STRUCTURED OUTPUT (for automated parsing):");
-    println!("SIZE|bjb|{}|init|{}|r1_per|{}|r1_total|{}|r2|{}|r3_per|{}|r3_total|{}|sig|{}|total|{}",
-             num_signers,
-             init_c0_size,
-             round1_per_signer,
-             round1_total,
-             round2_size,
-             round3_per_signer,
-             round3_total,
-             signature_size,
-             total_communication);
+
+    // Print detailed metrics from last trial
+    if let Some(metrics) = last_prove_metrics {
+        println!("\n📋 DETAILED PROVE METRICS (last trial):");
+        println!("   Circuit Load Time:     {:?}", metrics.circuit_load_time);
+        println!("   Input Build Time:      {:?}", metrics.input_build_time);
+        println!("   Key Generation Time:   {:?}", metrics.key_gen_time);
+        println!("   Witness Gen Time:      {:?}", metrics.witness_gen_time);
+        println!("   Constraint Check Time: {:?}", metrics.constraint_check_time);
+        println!("   Groth16 Prove (ONLY):  {:?}", metrics.groth16_prove_time);
+        println!("   Post-Verify Time:      {:?}", metrics.verify_time);
+        println!("   Num Constraints:       {}", metrics.num_constraints);
+        println!("   Num Public Inputs:     {}", metrics.num_public_inputs);
+    }
+
+    if let Some(metrics) = last_verify_metrics {
+        println!("\n📋 DETAILED VERIFY METRICS (last trial):");
+        println!("   Groth16 Verify (ONLY): {:?}", metrics.groth16_verify_time);
+    }
+
+
+
     println!("TIME|bjb|{}|issuance_ms|{}|proof_gen_ms|{}|proof_ver_ms|{}|verify_ms|{}",
              num_signers,
              (total_issuance / trials as u32).as_millis(),

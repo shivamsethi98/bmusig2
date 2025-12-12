@@ -49,6 +49,8 @@ pub struct BMuSig2Signer {
     pub key_agg_coef: Fr,  // a_i = H_agg(L, X_i) - set during setup
     pub commitment: Option<Projective>, // C stored from Init
     session: Option<BMuSig2SignerSession>,
+    /// Time spent in NIZK proof verification (set during Round 1 handling)
+    last_proof_ver_time: Option<std::time::Duration>,
 }
 
 impl BMuSig2Signer {
@@ -61,7 +63,13 @@ impl BMuSig2Signer {
             key_agg_coef: Fr::from(1u64), // Will be set properly in setup
             commitment: None,
             session: None,
+            last_proof_ver_time: None,
         }
+    }
+
+    /// Get the time spent in NIZK proof verification during the last Round 1 handling
+    pub fn get_proof_ver_time(&self) -> Option<std::time::Duration> {
+        self.last_proof_ver_time
     }
 
     /// Set the key aggregation coefficient (called after all pubkeys known)
@@ -167,8 +175,11 @@ impl BlindProtocolSigner for BMuSig2Signer {
                 //
                 // Without this check, a malicious user could extract signatures
                 // that can be forged, breaking the blindness property.
+                let proof_ver_start = std::time::Instant::now();
                 let proof_valid = nizk::verify(&public_inputs, &proof)
                     .map_err(|e| format!("Proof verification error: {}", e))?;
+                let proof_ver_time = proof_ver_start.elapsed();
+                self.last_proof_ver_time = Some(proof_ver_time);
                 
                 if !proof_valid {
                     return Err("NIZK proof verification FAILED - rejecting signing request".into());
@@ -220,6 +231,8 @@ pub struct BMuSig2User {
     workspace_root: String,
     state: Option<BMuSig2UserState>,
     round: u8,
+    /// Time spent in NIZK proof generation (set during Round 1 processing)
+    last_proof_gen_time: Option<std::time::Duration>,
 }
 
 impl BMuSig2User {
@@ -238,7 +251,13 @@ impl BMuSig2User {
             workspace_root,
             state: None,
             round: 0,
+            last_proof_gen_time: None,
         }
+    }
+
+    /// Get the time spent in NIZK proof generation during the last Round 1 processing
+    pub fn get_proof_gen_time(&self) -> Option<std::time::Duration> {
+        self.last_proof_gen_time
     }
 
     /// Compute aggregated public key: X_agg = Σ a_i * X_i
@@ -378,11 +397,14 @@ impl BlindProtocolUser for BMuSig2User {
                     witness_data: state.witness_data,
                 };
                 
-                // Generate NIZK proof
+                // Generate NIZK proof (timed accurately)
                 println!("   Generating NIZK proof...");
+                let proof_gen_start = std::time::Instant::now();
                 let proof = nizk::prove(&self.workspace_root, &pub_inputs, &witness)
                     .map_err(|e| format!("NIZK proof failed: {}", e))?;
-                println!("   Proof generated ({} bytes)", proof.size());
+                let proof_gen_time = proof_gen_start.elapsed();
+                self.last_proof_gen_time = Some(proof_gen_time);
+                println!("   Proof generated ({} bytes) in {:?}", proof.size(), proof_gen_time);
                 
                 // Serialize public inputs
                 let pub_inputs_bytes = bincode::serialize(&pub_inputs)

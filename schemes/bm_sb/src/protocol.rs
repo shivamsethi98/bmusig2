@@ -525,52 +525,60 @@ fn compute_bmsb_challenge(pubkeys: &[Affine], r_bar: &Projective, msg: &[u8]) ->
     Fr::from_be_bytes_mod_order(&result)
 }
 
-/// Compute per-signer BM_SB challenge: c̄_i = H_sig(K̄, pk_i, R̄, m)
-/// Uses SHA256 with Solidity-compatible abi.encodePacked encoding
+/// Compute the domain separator: SHA256("DOMAIN_BM_SB")
+/// This matches Python's: self.domain = self.hash(b"DOMAIN_BM_SB")
+fn get_domain_separator() -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"DOMAIN_BM_SB");
+    hasher.finalize().into()
+}
+
+/// Compute per-signer BM_SB challenge: c̄_i = H_sig(pks, pk_i, m, R̄)
+/// Matches Python: H_sig(pks, pk, m, R_bar) = _H_FQ(pks, pk, m, R_bar)
+///                                         = fq(_H(domain, pks, pk, m, R_bar))
+/// where domain = SHA256("DOMAIN_BM_SB")
 fn compute_bmsb_challenge_per_signer(
     all_pubkeys: &[Affine],
     pk_i: &Affine,
     r_bar: &Projective,
     msg: &[u8],
 ) -> Fr {
-    // Compute K̄ = Σ pk_j (aggregate public key as a point sum)
-    let mut k_bar = Projective::zero();
-    for pk in all_pubkeys {
-        k_bar += pk.into_group();
-    }
-    let k_bar_affine = k_bar.into_affine();
+    let domain = get_domain_separator();
     let r_bar_affine = r_bar.into_affine();
     
-    // Use SHA256 with Solidity-compatible encoding
-    // Matches: sha256(abi.encodePacked("BM_SB/Sig", kBarX, kBarY, pkX, pkY, rBarX, rBarY, message))
+    // Matches Python: serialize(domain, pks, pk_i, m, R_bar)
+    // Python serializes EC points as (x, y) coordinates, each as 32-byte big-endian
     let mut hasher = Sha256::new();
     
-    // Domain separator
-    hasher.update(b"BM_SB/Sig");
+    // Domain separator (32 bytes - the hash of "DOMAIN_BM_SB")
+    hasher.update(&domain);
     
-    // K̄ coordinates (32 bytes each, big-endian)
-    let k_bar_x_bytes = fq_to_be_bytes(&k_bar_affine.x().expect("K̄ at infinity"));
-    let k_bar_y_bytes = fq_to_be_bytes(&k_bar_affine.y().expect("K̄ at infinity"));
-    hasher.update(&k_bar_x_bytes);
-    hasher.update(&k_bar_y_bytes);
+    // All public keys (full list, not aggregate)
+    for pk in all_pubkeys {
+        let pk_x = fq_to_be_bytes(&pk.x().expect("pk at infinity"));
+        let pk_y = fq_to_be_bytes(&pk.y().expect("pk at infinity"));
+        hasher.update(&pk_x);
+        hasher.update(&pk_y);
+    }
     
-    // pk_i coordinates (32 bytes each, big-endian)
-    let pk_x_bytes = fq_to_be_bytes(&pk_i.x().expect("pk at infinity"));
-    let pk_y_bytes = fq_to_be_bytes(&pk_i.y().expect("pk at infinity"));
-    hasher.update(&pk_x_bytes);
-    hasher.update(&pk_y_bytes);
+    // pk_i coordinates
+    let pk_i_x = fq_to_be_bytes(&pk_i.x().expect("pk_i at infinity"));
+    let pk_i_y = fq_to_be_bytes(&pk_i.y().expect("pk_i at infinity"));
+    hasher.update(&pk_i_x);
+    hasher.update(&pk_i_y);
     
-    // R̄ coordinates (32 bytes each, big-endian)
-    let r_bar_x_bytes = fq_to_be_bytes(&r_bar_affine.x().expect("R̄ at infinity"));
-    let r_bar_y_bytes = fq_to_be_bytes(&r_bar_affine.y().expect("R̄ at infinity"));
-    hasher.update(&r_bar_x_bytes);
-    hasher.update(&r_bar_y_bytes);
-    
-    // Message
+    // Message (Python: m is a field element, serialized as 32-byte big-endian)
     hasher.update(msg);
+    
+    // R̄ coordinates
+    let r_bar_x = fq_to_be_bytes(&r_bar_affine.x().expect("R̄ at infinity"));
+    let r_bar_y = fq_to_be_bytes(&r_bar_affine.y().expect("R̄ at infinity"));
+    hasher.update(&r_bar_x);
+    hasher.update(&r_bar_y);
     
     let result: [u8; 32] = hasher.finalize().into();
     
+    // Python: int.from_bytes(hash, 'big') then mod q
     Fr::from_be_bytes_mod_order(&result)
 }
 
@@ -655,7 +663,7 @@ mod tests {
         // Run protocol
         // Step 1: User sends Init
         let init_msg = user.next_step(&[]).unwrap().unwrap();
-        assert!(matches!(init_msg, ProtocolMessage::Init));
+        assert!(matches!(init_msg, ProtocolMessage::Init(_)));
 
         // Step 2: Signers respond with commitments
         let resp1 = signer1.handle_step(&init_msg).unwrap();

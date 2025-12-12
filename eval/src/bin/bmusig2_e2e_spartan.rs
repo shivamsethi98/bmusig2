@@ -1,18 +1,3 @@
-//! End-to-end test for BMuSig2 (Spartan) on-chain verification
-//!
-//! This test:
-//! 1. Runs the BMuSig2 protocol to generate a blind multi-signature
-//! 2. Deploys BMuSig2SchnorrVerifier contract to Anvil
-//! 3. Verifies the signature using the ecrecover hack
-//! 4. Measures actual gas from transaction receipt
-//!
-//! Message Size Summary (secp256k1 uses 33-byte compressed points):
-//! - Init (User→Signers): C0 = 33 bytes (compressed ElGamal commitment)
-//! - Round1 (Signers→User): n × (R1 + R2) = n × 66 bytes
-//! - Round2 (User→Signers): c + b + pub_inputs_len + pub_inputs + proof = ~6KB+
-//! - Round3 (Signers→User): n × s_i = n × 32 bytes
-//! - Signature: R' + s' = 33 + 32 = 65 bytes
-
 use ethers::prelude::*;
 use ethers::providers::{Provider, Http};
 use ethers::signers::{LocalWallet, Signer};
@@ -35,18 +20,6 @@ use bmusig_spartan::ark_types::{
 };
 use rand::rngs::OsRng;
 
-// ============================================================================
-// Size Constants for secp256k1
-// ============================================================================
-// secp256k1 uses 256-bit field, 33 bytes compressed (1 prefix + 32 x-coord)
-const SECP256K1_FIELD_SIZE: usize = 32;             // Field element
-const SECP256K1_SCALAR_SIZE: usize = 32;            // Scalar element
-const SECP256K1_POINT_COMPRESSED: usize = 33;       // 1 prefix + 32 x-coord
-
-// Spartan proof size is variable but typically 5-10KB for this circuit
-// Public inputs: 8 elements (X, R1, R2, b, c, C0, Cmsg, ek) = 8 × (64 or 32) bytes
-const SPARTAN_PUB_INPUTS_POINTS: usize = 5;         // X, R1, R2, C0, ek (5 points)
-const SPARTAN_PUB_INPUTS_SCALARS: usize = 3;        // b, c, Cmsg (3 scalars)
 
 abigen!(
     BMuSig2SpartanVerifierOptimized,
@@ -263,7 +236,7 @@ async fn main() -> anyhow::Result<()> {
     let num_signers: usize = std::env::args()
         .nth(1)
         .and_then(|s| s.parse().ok())
-        .unwrap_or(3);
+        .unwrap_or(10);
     
     // Get workspace root for circuit files (this is the repo root)
     let workspace_root = std::env::current_dir()?
@@ -272,7 +245,7 @@ async fn main() -> anyhow::Result<()> {
     
     // ========== Step 0: Initialize Spartan circuit ==========
     println!("⚡ Step 0: Initializing Spartan circuit (one-time)...");
-    let init_start = std::time::Instant::now();
+    let init_start: std::time::Instant = std::time::Instant::now();
     
     if !is_initialized() {
         init_circuit(&workspace_root).map_err(|e| anyhow::anyhow!("Circuit init failed: {}", e))?;
@@ -320,16 +293,19 @@ async fn main() -> anyhow::Result<()> {
     
     // Step 3: User computes challenge + NIZK proof (expensive!)
     println!("   Generating Spartan NIZK proof (this may take a while)...");
-    let proof_start = std::time::Instant::now();
     let user_msg = user.next_step(&responses).map_err(|e| anyhow::anyhow!(e))?;
     let challenge_msg = user_msg.ok_or_else(|| anyhow::anyhow!("Expected challenge message"))?;
-    let proof_time = proof_start.elapsed();
+    
+    // Get accurate NIZK proof generation time from protocol internals
+    let proof_time = user.get_proof_gen_time().unwrap_or_default();
     println!("   ⚡ Proof generation: {:?}", proof_time);
     
     // Step 4: Signers verify proof + generate partial signatures
     responses.clear();
     for signer in signers.iter_mut() {
         let response = signer.handle_step(&challenge_msg).map_err(|e| anyhow::anyhow!(e))?;
+        let verify_time = signer.get_proof_ver_time().unwrap_or_default();
+        println!("  Proof verification : {:?}", verify_time);
         responses.push(response);
     }
     
@@ -368,6 +344,30 @@ async fn main() -> anyhow::Result<()> {
     println!("   R'.y = 0x{:064x}", r_y);
     println!("   s'   = 0x{:064x}", s_u256);
     
+    // ========== Off-chain signature verification ==========
+    println!("\n🔐 Off-chain Signature Verification...");
+    
+    // Compute msg_hash for verification (reused later for on-chain)
+    let msg_hash = compute_msg_hash(message);
+    
+    let offchain_verify_start = std::time::Instant::now();
+    // Use the exported verify_schnorr_signature function
+    let offchain_valid = bmusig_spartan::verify_schnorr_signature(
+        &r_prime,
+        &s_prime,
+        &x_agg,
+        &msg_hash,
+    );
+    let offchain_verify_time = offchain_verify_start.elapsed();
+    
+    println!("   Off-chain verification: {} in {:?}", 
+             if offchain_valid { "✅ PASSED" } else { "❌ FAILED" },
+             offchain_verify_time);
+    
+    if !offchain_valid {
+        return Err(anyhow::anyhow!("Off-chain signature verification failed!"));
+    }
+    
     // ========== Step 2: Start Anvil and deploy contract ==========
     println!("\n🔧 Step 2: Starting Anvil and deploying contract...");
     
@@ -405,8 +405,7 @@ async fn main() -> anyhow::Result<()> {
     // ========== Step 3: Call on-chain verification ==========
     println!("\n🔍 Step 3: Calling on-chain verification (optimized ecrecover)...");
     
-    // Compute msg_hash - use LE to match Circom encoding
-    let msg_hash = compute_msg_hash(message);
+    // msg_hash already computed above for off-chain verification
     let msg_hash_u256 = U256::from_little_endian(&msg_hash);
     
     println!("   msg_hash (LE): 0x{:064x}", msg_hash_u256);
@@ -477,91 +476,12 @@ async fn main() -> anyhow::Result<()> {
     println!("   Proof generation: {:?}", proof_time);
     println!("   Total issuance:   {:?}", issuance_time);
     println!("   Signature bytes:  {}", signature.len());
+    println!("   Off-chain verify: {:?}", offchain_verify_time);
     println!("   Deploy gas:       {}", deploy_gas);
     println!("   Verify gas:       {} ⬅️ O(1) ecrecover!", gas_used);
     println!("   TX hash:          {:?}", receipt.transaction_hash);
     println!("   ════════════════════════════════════════");
     
-    // Message Size Analysis
-    println!("\n📏 MESSAGE SIZE ANALYSIS (secp256k1 + Spartan):");
-    println!("   ----------------------------------------");
-    
-    // Init: User sends C0 (ElGamal commitment)
-    let init_c0_size = SECP256K1_POINT_COMPRESSED;  // 33 bytes
-    println!("   Init (User→Signers):");
-    println!("      C0 (commitment): {} bytes", init_c0_size);
-    
-    // Round 1: Each signer sends (R1_i, R2_i) nonces
-    let round1_per_signer = 2 * SECP256K1_POINT_COMPRESSED;  // 66 bytes
-    let round1_total = num_signers * round1_per_signer;
-    println!("   Round1 (Signers→User):");
-    println!("      Per signer (R1, R2): {} bytes", round1_per_signer);
-    println!("      Total (n={}): {} bytes", num_signers, round1_total);
-    
-    // Round 2: User sends (c, b, pub_inputs, proof) to signers
-    // Parse from challenge_msg to get actual size
-    let round2_size = if let ProtocolMessage::Round1(payload) = &challenge_msg {
-        payload.len()
-    } else {
-        0
-    };
-    let round2_c = SECP256K1_SCALAR_SIZE;  // 32 bytes
-    let round2_b = SECP256K1_SCALAR_SIZE;  // 32 bytes
-    // Public inputs: 5 points (each 64 bytes uncompressed) + 3 scalars (each 32 bytes)
-    let pub_inputs_size = SPARTAN_PUB_INPUTS_POINTS * 2 * SECP256K1_FIELD_SIZE 
-                        + SPARTAN_PUB_INPUTS_SCALARS * SECP256K1_SCALAR_SIZE;
-    let proof_size = round2_size.saturating_sub(64 + 4 + pub_inputs_size);
-    
-    // Option A: C0 at Init
-    let round2_option_a = round2_size.saturating_sub(64);  // Subtract C0 point
-    // Option B: C0 at Round2 (current)
-    let round2_option_b = round2_size;
-    
-    println!("   Round2 (User→Signers):");
-    println!("      c (blinded challenge): {} bytes", round2_c);
-    println!("      b (nonce coeff): {} bytes", round2_b);
-    println!("      Public inputs: {} bytes", pub_inputs_size);
-    println!("      Proof (Spartan): ~{} bytes", proof_size);
-    println!("      Option A (C0 at Init): {} bytes", round2_option_a);
-    println!("      Option B (C0 at Round2): {} bytes", round2_option_b);
-    
-    // Round 3: Each signer sends partial signature s_i
-    let round3_per_signer = SECP256K1_SCALAR_SIZE;  // 32 bytes
-    let round3_total = num_signers * round3_per_signer;
-    println!("   Round3 (Signers→User):");
-    println!("      Per signer (s_i): {} bytes", round3_per_signer);
-    println!("      Total (n={}): {} bytes", num_signers, round3_total);
-    
-    // Final signature
-    let signature_size = SECP256K1_POINT_COMPRESSED + SECP256K1_SCALAR_SIZE;  // 65 bytes
-    println!("   Final Signature:");
-    println!("      R' (point): {} bytes", SECP256K1_POINT_COMPRESSED);
-    println!("      s' (scalar): {} bytes", SECP256K1_SCALAR_SIZE);
-    println!("      Total: {} bytes", signature_size);
-    
-    // Total communication
-    let total_option_a = init_c0_size + round1_total + round2_option_a + round3_total;
-    let total_option_b = round1_total + round2_option_b + round3_total;
-    println!("   ----------------------------------------");
-    println!("   TOTAL Communication:");
-    println!("      Option A (C0 at Init): {} bytes", total_option_a);
-    println!("      Option B (C0 at Round2): {} bytes", total_option_b);
-    println!("   ----------------------------------------");
-    
-    // Structured output for parsing
-    println!("\n📈 STRUCTURED OUTPUT:");
-    println!("SIZE|spartan|{}|init|{}|r1_per|{}|r1_total|{}|r2_optA|{}|r2_optB|{}|r3_per|{}|r3_total|{}|sig|{}|proof|{}",
-             num_signers, init_c0_size, round1_per_signer, round1_total,
-             round2_option_a, round2_option_b, round3_per_signer, round3_total,
-             signature_size, proof_size);
-    println!("TIME|spartan|{}|init_ms|{}|proof_ms|{}|issuance_ms|{}|gas|{}",
-             num_signers,
-             init_time.as_millis(),
-             proof_time.as_millis(),
-             issuance_time.as_millis(),
-             gas_used);
-    
-    println!("\n✅ BMuSig2 (Spartan) E2E test complete!");
     
     // Cleanup
     let _ = anvil_process.kill();

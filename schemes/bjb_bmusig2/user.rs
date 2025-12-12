@@ -141,7 +141,7 @@ impl User {
             &self.k_hint.expect("Must process nonces first"),
         );
         
-        let (proof, circuit_inputs) = nizk::prove(base_path, &public_inputs, &witness)?;
+        let (proof, circuit_inputs, _metrics) = nizk::prove(base_path, &public_inputs, &witness)?;
         Ok((proof, circuit_inputs, public_inputs))
     }
 

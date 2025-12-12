@@ -1,12 +1,3 @@
-//! BJB_BMuSig2 NIZK - Groth16 Proofs using ark-circom
-//!
-//! This module provides Groth16 proving/verification using the compiled
-//! circom circuit (bmusig2_bjb.r1cs + bmusig2_bjb.wasm).
-//!
-//! Key optimizations:
-//! - Uses ark-circom for direct .wasm witness generation
-//! - Groth16 proving with automatic parallelization
-//! - ~17k constraints = ~1-2s proving time
 
 use ark_bn254::{Bn254, Fr};
 use ark_circom::{CircomBuilder, CircomConfig};
@@ -21,6 +12,7 @@ use num_bigint::BigInt;
 use once_cell::sync::OnceCell;
 use std::cell::RefCell;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 /// Type alias for Groth16 on BN254 (no special reduction needed - it's built into the function)
@@ -52,6 +44,36 @@ pub enum NizkError {
     Io(#[from] std::io::Error),
     #[error("Serialization error: {0}")]
     Serialization(String),
+}
+
+/// Detailed timing metrics from proof generation
+#[derive(Clone, Debug)]
+pub struct ProveMetrics {
+    /// Time to load circuit config (wasm + r1cs)
+    pub circuit_load_time: Duration,
+    /// Time to build inputs (push all inputs to builder)
+    pub input_build_time: Duration,
+    /// Time to generate proving/verifying keys
+    pub key_gen_time: Duration,
+    /// Time to build circuit with witness
+    pub witness_gen_time: Duration,
+    /// Time to check constraint satisfaction
+    pub constraint_check_time: Duration,
+    /// Time for ONLY the Groth16::prove() call
+    pub groth16_prove_time: Duration,
+    /// Time for post-proof verification
+    pub verify_time: Duration,
+    /// Number of R1CS constraints in the circuit
+    pub num_constraints: usize,
+    /// Number of public inputs
+    pub num_public_inputs: usize,
+}
+
+/// Detailed timing metrics from proof verification
+#[derive(Clone, Debug)]
+pub struct VerifyMetrics {
+    /// Time for ONLY the Groth16::verify_with_processed_vk() call
+    pub groth16_verify_time: Duration,
 }
 
 /// BJB Point (x, y coordinates as field elements)
@@ -172,22 +194,25 @@ pub fn is_initialized() -> bool {
     PROVING_KEY.get().is_some()
 }
 
-/// Generate a Groth16 proof
-/// Returns the proof and the actual public inputs from the circuit
+/// Generate a Groth16 proof with detailed timing metrics
+/// Returns the proof, circuit public inputs, and timing metrics
 pub fn prove(
     base_path: &Path,
     public_inputs: &BJBPublicInputs,
     witness: &BJBWitness,
-) -> Result<(BJBProof, Vec<Fr>), NizkError> {
+) -> Result<(BJBProof, Vec<Fr>, ProveMetrics), NizkError> {
     let wasm_path = base_path.join(CIRCUIT_WASM);
     let r1cs_path = base_path.join(CIRCUIT_R1CS);
 
-    // Load circuit configuration
+    // ===== Circuit Loading =====
+    let circuit_load_start = Instant::now();
     let cfg = CircomConfig::<Fr>::new(&wasm_path, &r1cs_path)
         .map_err(|e| NizkError::ProofGeneration(format!("Failed to load circuit: {}", e)))?;
-    
     let mut builder = CircomBuilder::new(cfg);
-    
+    let circuit_load_time = circuit_load_start.elapsed();
+
+    // ===== Input Building =====
+    let input_build_start = Instant::now();
     // Set public inputs (as BigInt)
     // X[2]
     builder.push_input("X", fr_to_bigint(&public_inputs.x.x));
@@ -220,7 +245,10 @@ pub fn prove(
         builder.push_input("witness", fr_to_bigint(w));
     }
     builder.push_input("k_hint", fr_to_bigint(&witness.k_hint));
+    let input_build_time = input_build_start.elapsed();
 
+    // ===== Key Generation =====
+    let key_gen_start = Instant::now();
     // Setup for key generation (SAME builder - important!)
     let circom_setup = builder.setup();
 
@@ -228,7 +256,10 @@ pub fn prove(
     let mut rng = thread_rng();
     let params = GrothBn::generate_random_parameters_with_reduction(circom_setup, &mut rng)
         .map_err(|e| NizkError::ProofGeneration(format!("Key generation failed: {}", e)))?;
+    let key_gen_time = key_gen_start.elapsed();
 
+    // ===== Witness Generation =====
+    let witness_gen_start = Instant::now();
     // Build circuit with witness (SAME builder!)
     let circom = builder.build()
         .map_err(|e| NizkError::ProofGeneration(format!("Witness generation failed: {}", e)))?;
@@ -237,13 +268,19 @@ pub fn prove(
     if circom.witness.is_none() {
         return Err(NizkError::ProofGeneration("Witness generation failed: no witness".into()));
     }
+    let witness_gen_time = witness_gen_start.elapsed();
 
-    // Check if constraints are satisfied before proving
-    {
+    // ===== Constraint Check =====
+    let constraint_check_start = Instant::now();
+    let (num_constraints, num_public_inputs) = {
         let cs = ConstraintSystem::<Fr>::new_ref();
         let circom_clone = circom.clone();
         circom_clone.generate_constraints(cs.clone())
             .map_err(|e| NizkError::ProofGeneration(format!("Constraint generation failed: {}", e)))?;
+        
+        let num_constraints = cs.num_constraints();
+        let num_public_inputs = cs.num_instance_variables();
+        
         let is_satisfied = cs.is_satisfied()
             .map_err(|e| NizkError::ProofGeneration(format!("Satisfaction check failed: {}", e)))?;
         if !is_satisfied {
@@ -254,16 +291,22 @@ pub fn prove(
             }
             return Err(NizkError::ProofGeneration("Constraints not satisfied".into()));
         }
-    }
+        (num_constraints, num_public_inputs)
+    };
+    let constraint_check_time = constraint_check_start.elapsed();
 
     // Extract public inputs from circuit for verification
     let circuit_pub_inputs = circom.get_public_inputs()
         .ok_or_else(|| NizkError::ProofGeneration("No public inputs".into()))?;
 
-    // Generate proof
+    // ===== Groth16 Prove (ONLY this call) =====
+    let groth16_prove_start = Instant::now();
     let proof = GrothBn::prove(&params, circom, &mut rng)
         .map_err(|e| NizkError::ProofGeneration(format!("Proof generation failed: {}", e)))?;
+    let groth16_prove_time = groth16_prove_start.elapsed();
 
+    // ===== Verification =====
+    let verify_start = Instant::now();
     // Process VK for verification
     let pvk = GrothBn::process_vk(&params.vk)
         .map_err(|e| NizkError::ProofGeneration(format!("VK processing failed: {}", e)))?;
@@ -271,28 +314,40 @@ pub fn prove(
     // Verify immediately to ensure proof is valid
     let valid = GrothBn::verify_with_processed_vk(&pvk, &circuit_pub_inputs, &proof)
         .map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?;
+    let verify_time = verify_start.elapsed();
 
     if !valid {
         return Err(NizkError::ProofGeneration("Proof generated but verification failed".into()));
     }
 
     // Store the pvk for later verification
-    // Note: This is a workaround - in production you'd use a fixed trusted setup
-    // We need to replace if already set, so use get_or_init pattern or clear first
-    // For now, we'll return the pvk too or store in a different way
-    // Since OnceCell doesn't allow overwrite, we'll store in a thread-local for now
     CURRENT_PVK.with(|cell| {
         *cell.borrow_mut() = Some(pvk);
     });
 
-    Ok((BJBProof { proof }, circuit_pub_inputs))
+    let metrics = ProveMetrics {
+        circuit_load_time,
+        input_build_time,
+        key_gen_time,
+        witness_gen_time,
+        constraint_check_time,
+        groth16_prove_time,
+        verify_time,
+        num_constraints,
+        num_public_inputs,
+    };
+
+    Ok((BJBProof { proof }, circuit_pub_inputs, metrics))
 }
 
 /// Verify a Groth16 proof using circuit-extracted public inputs
+/// Returns both the verification result and timing metrics
 pub fn verify(
     circuit_inputs: &[Fr],
     proof: &BJBProof,
-) -> Result<bool, NizkError> {
+) -> Result<(bool, VerifyMetrics), NizkError> {
+    let groth16_verify_start = Instant::now();
+    
     // First try thread-local PVK (from most recent prove() call)
     let result = CURRENT_PVK.with(|cell| {
         if let Some(pvk) = cell.borrow().as_ref() {
@@ -302,18 +357,24 @@ pub fn verify(
         }
     });
     
-    if let Some(verify_result) = result {
-        return verify_result.map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)));
-    }
-    
-    // Fall back to global VERIFYING_KEY
-    let pvk = VERIFYING_KEY.get().ok_or(NizkError::NotInitialized)?;
+    let valid = if let Some(verify_result) = result {
+        verify_result.map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?
+    } else {
+        // Fall back to global VERIFYING_KEY
+        let pvk = VERIFYING_KEY.get().ok_or(NizkError::NotInitialized)?;
 
-    // Use Groth16<Bn254> without CircomReduction for verification
-    let valid = Groth16::<Bn254>::verify_with_processed_vk(pvk, circuit_inputs, &proof.proof)
-        .map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?;
+        // Use Groth16<Bn254> without CircomReduction for verification
+        Groth16::<Bn254>::verify_with_processed_vk(pvk, circuit_inputs, &proof.proof)
+            .map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?
+    };
     
-    Ok(valid)
+    let groth16_verify_time = groth16_verify_start.elapsed();
+    
+    let metrics = VerifyMetrics {
+        groth16_verify_time,
+    };
+    
+    Ok((valid, metrics))
 }
 
 /// Save proving key to file
@@ -376,13 +437,25 @@ mod tests {
         println!("Proof attempt completed in {:?}", start.elapsed());
         
         match result {
-            Ok((proof, circuit_inputs)) => {
+            Ok((proof, circuit_inputs, metrics)) => {
                 println!("Proof size: {} bytes", proof.to_bytes().unwrap().len());
+                println!("Circuit metrics:");
+                println!("  - Num constraints: {}", metrics.num_constraints);
+                println!("  - Num public inputs: {}", metrics.num_public_inputs);
+                println!("Timing breakdown:");
+                println!("  - Circuit load: {:?}", metrics.circuit_load_time);
+                println!("  - Input build: {:?}", metrics.input_build_time);
+                println!("  - Key generation: {:?}", metrics.key_gen_time);
+                println!("  - Witness generation: {:?}", metrics.witness_gen_time);
+                println!("  - Constraint check: {:?}", metrics.constraint_check_time);
+                println!("  - Groth16 prove (ONLY): {:?}", metrics.groth16_prove_time);
+                println!("  - Post-verify: {:?}", metrics.verify_time);
                 
                 println!("Verifying proof...");
                 let start = Instant::now();
-                let valid = verify(&circuit_inputs, &proof).expect("Verification failed");
+                let (valid, verify_metrics) = verify(&circuit_inputs, &proof).expect("Verification failed");
                 println!("Verification completed in {:?}", start.elapsed());
+                println!("  - Groth16 verify (ONLY): {:?}", verify_metrics.groth16_verify_time);
                 assert!(valid, "Proof should be valid");
             }
             Err(e) => {

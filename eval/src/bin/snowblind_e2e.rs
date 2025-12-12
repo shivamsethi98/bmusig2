@@ -14,10 +14,10 @@ use ethers::contract::abigen;
 use sha2::{Sha256, Digest};
 use std::sync::Arc;
 use std::process::{Command, Child, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
-use bm_sb::{BMSBUser, create_signer_set};
+use bm_sb::{BMSBUser, create_signer_set, verify_bmsb_signature};
 use bm_sb::ark_types::{Affine, Fr, CanonicalSerialize, CanonicalDeserialize, AffineRepr, CurveGroup, Projective, PrimeField, PrimeGroup, Zero};
 
 // Verifier ABI
@@ -31,7 +31,7 @@ abigen!(
 /// Spawn Anvil with high gas limit
 fn spawn_anvil() -> anyhow::Result<(Child, String)> {
     let child = Command::new("anvil")
-        .args(["--port", "8549", "--accounts", "1", "--gas-limit", "300000000", "--disable-block-gas-limit", "--silent"])
+        .args(["--port", "8549", "--accounts", "1", "--silent"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -79,24 +79,41 @@ fn fq_to_be_bytes(fq: &ark_secp256k1::Fq) -> [u8; 32] {
     arr
 }
 
-/// Compute per-signer challenge matching Solidity contract
+/// Get the domain separator: SHA256("DOMAIN_BM_SB")
+/// Matches Python: self.domain = self.hash(b"DOMAIN_BM_SB")
+fn get_domain_separator() -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"DOMAIN_BM_SB");
+    hasher.finalize().into()
+}
+
+/// Compute per-signer challenge matching Python and Solidity
+/// H_sig(pks, pk_i, m, R_bar) = SHA256(domain || pks || pk_i || m || R_bar) mod N
 fn compute_challenge(all_pubkeys: &[Affine], pk_i: &Affine, r_bar: &Projective, msg: &[u8]) -> Fr {
-    let mut k_bar = Projective::zero();
-    for pk in all_pubkeys {
-        k_bar += pk.into_group();
-    }
-    let k_bar_affine = k_bar.into_affine();
+    let domain = get_domain_separator();
     let r_bar_affine = r_bar.into_affine();
     
     let mut hasher = Sha256::new();
-    hasher.update(b"BM_SB/Sig");
-    hasher.update(&fq_to_be_bytes(&k_bar_affine.x().unwrap()));
-    hasher.update(&fq_to_be_bytes(&k_bar_affine.y().unwrap()));
+    
+    // Domain separator (32 bytes - hash of "DOMAIN_BM_SB")
+    hasher.update(&domain);
+    
+    // All public keys (full list, not aggregate)
+    for pk in all_pubkeys {
+        hasher.update(&fq_to_be_bytes(&pk.x().unwrap()));
+        hasher.update(&fq_to_be_bytes(&pk.y().unwrap()));
+    }
+    
+    // pk_i coordinates
     hasher.update(&fq_to_be_bytes(&pk_i.x().unwrap()));
     hasher.update(&fq_to_be_bytes(&pk_i.y().unwrap()));
+    
+    // Message
+    hasher.update(msg);
+    
+    // R̄ coordinates
     hasher.update(&fq_to_be_bytes(&r_bar_affine.x().unwrap()));
     hasher.update(&fq_to_be_bytes(&r_bar_affine.y().unwrap()));
-    hasher.update(msg);
     
     let result: [u8; 32] = hasher.finalize().into();
     Fr::from_be_bytes_mod_order(&result)
@@ -109,32 +126,73 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(3);
     
-    eprintln!("Snowblind E2E: {} signers", num_signers);
+    let trials: usize = std::env::args()
+        .nth(2)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
     
-    // ========== Run protocol ==========
+    println!("=== BM_SB (Snowblind) Benchmark ===\n");
+    println!("Configuration: {} signers, {} trials", num_signers, trials);
+    
+    let mut total_issuance = Duration::new(0, 0);
+    let mut total_verify = Duration::new(0, 0);
+    
+    let mut last_signature: Option<Vec<u8>> = None;
+    let mut last_pubkeys: Option<Vec<Affine>> = None;
     let message = b"Snowblind benchmark message";
-    let (mut signers, pubkeys) = create_signer_set(num_signers);
-    let mut user = BMSBUser::new(pubkeys.clone(), message.to_vec());
     
-    let mut responses: Vec<ProtocolMessage> = Vec::new();
-    let start = std::time::Instant::now();
-    
-    loop {
-        let user_msg = user.next_step(&responses).map_err(|e| anyhow::anyhow!(e))?;
-        if user_msg.is_none() { break; }
-        let request = user_msg.unwrap();
+    for trial in 0..trials {
+        if trials > 1 { println!("\nTrial {}/{}", trial + 1, trials); }
         
-        responses.clear();
-        for signer in signers.iter_mut() {
-            responses.push(signer.handle_step(&request).map_err(|e| anyhow::anyhow!(e))?);
+        // ========== Run protocol (Issuance) ==========
+        let (mut signers, pubkeys) = create_signer_set(num_signers);
+        let mut user = BMSBUser::new(pubkeys.clone(), message.to_vec());
+        
+        let mut responses: Vec<ProtocolMessage> = Vec::new();
+        let issuance_start = Instant::now();
+        
+        loop {
+            let user_msg = user.next_step(&responses).map_err(|e| anyhow::anyhow!(e))?;
+            if user_msg.is_none() { break; }
+            let request = user_msg.unwrap();
+            
+            responses.clear();
+            for signer in signers.iter_mut() {
+                responses.push(signer.handle_step(&request).map_err(|e| anyhow::anyhow!(e))?);
+            }
         }
+        
+        let signature = user.finalize().map_err(|e| anyhow::anyhow!(e))?;
+        let issuance_time = issuance_start.elapsed();
+        total_issuance += issuance_time;
+        
+        // ========== Off-chain Verification ==========
+        // Parse signature: R̄ (33) || ȳ (32) || z̄ (32)
+        let r_bar: Projective = CanonicalDeserialize::deserialize_compressed(&signature[0..33])?;
+        let y_bar: Fr = CanonicalDeserialize::deserialize_compressed(&signature[33..65])?;
+        let z_bar: Fr = CanonicalDeserialize::deserialize_compressed(&signature[65..97])?;
+        
+        let verify_start = Instant::now();
+        let valid = verify_bmsb_signature(&pubkeys, &y_bar, &r_bar, &z_bar, message);
+        let verify_time = verify_start.elapsed();
+        total_verify += verify_time;
+        
+        assert!(valid, "Signature verification failed!");
+        
+        last_signature = Some(signature);
+        last_pubkeys = Some(pubkeys);
     }
     
-    let signature = user.finalize().map_err(|e| anyhow::anyhow!(e))?;
-    let issuance_ms = start.elapsed().as_millis();
-    eprintln!("   Protocol complete: {}ms", issuance_ms);
+    // ========== Print Timing Results ==========
+    println!("\n📊 TIMING RESULTS (Snowblind/BM_SB) - Average over {} trials:", trials);
+    println!("   ============================================");
+    println!("   Issuance Time (Total):     {:?}", total_issuance / trials as u32);
+    println!("   Verification Time (off-chain): {:?}", total_verify / trials as u32);
     
-    // Parse signature: R̄ (33) || ȳ (32) || z̄ (32)
+    // ========== On-chain verification (once, using last signature) ==========
+    let signature = last_signature.unwrap();
+    let pubkeys = last_pubkeys.unwrap();
+    
     let r_bar: Projective = CanonicalDeserialize::deserialize_compressed(&signature[0..33])?;
     let y_bar: Fr = CanonicalDeserialize::deserialize_compressed(&signature[33..65])?;
     let z_bar: Fr = CanonicalDeserialize::deserialize_compressed(&signature[65..97])?;
@@ -174,6 +232,7 @@ async fn main() -> anyhow::Result<()> {
     }
     
     // ========== Deploy and verify ==========
+    println!("\n📋 ON-CHAIN VERIFICATION:");
     let (mut anvil, endpoint) = spawn_anvil()?;
     
     let provider = Provider::<Http>::try_from(&endpoint)?
@@ -186,13 +245,20 @@ async fn main() -> anyhow::Result<()> {
     // Deploy
     let contract_path = format!("{}/contracts/out/SnowblindVerifier.sol/SnowblindVerifier.json",
         std::env::current_dir()?.to_string_lossy());
-    let bytecode = extract_bytecode(&std::fs::read_to_string(&contract_path)?)?;
+    
+    let contract_json = std::fs::read_to_string(&contract_path)
+        .map_err(|e| anyhow::anyhow!(
+            "Failed to read contract at {}\nError: {}\nPlease run: cd contracts && forge build",
+            contract_path, e
+        ))?;
+    
+    let bytecode = extract_bytecode(&contract_json)?;
     
     let deploy_tx = TransactionRequest::new().data(bytecode).gas(30_000_000u64);
     let receipt = client.send_transaction(deploy_tx, None).await?.await?.unwrap();
     let contract_addr = receipt.contract_address.unwrap();
     let deploy_gas = receipt.gas_used.unwrap_or_default().as_u64();
-    eprintln!("   Deploy gas: {}", deploy_gas);
+    println!("   Deploy gas: {}", deploy_gas);
     
     // Verify
     let contract = SnowblindVerifier::new(contract_addr, client.clone());
@@ -210,11 +276,15 @@ async fn main() -> anyhow::Result<()> {
     
     let receipt = call.send().await?.await?.ok_or_else(|| anyhow::anyhow!("No receipt"))?;
     let verify_gas = receipt.gas_used.unwrap_or_default().as_u64();
-    eprintln!("   Verify gas: {} (O(n) complexity)", verify_gas);
+    println!("   Verify gas: {} (O(n) complexity)", verify_gas);
     
     // Structured output for parsing by gas_benchmark
-    println!("TIME|snowblind|{}|issuance_ms|{}|gas_original|0|gas_optimized|{}", 
-             num_signers, issuance_ms, verify_gas);
+    let issuance_ms = (total_issuance / trials as u32).as_millis();
+    let verify_us = (total_verify / trials as u32).as_micros();
+    println!("\nTIME|snowblind|{}|issuance_ms|{}|verify_us|{}|gas_optimized|{}", 
+             num_signers, issuance_ms, verify_us, verify_gas);
+    
+    println!("\n✅ Snowblind (BM_SB) benchmark complete!");
     
     let _ = anvil.kill();
     Ok(())
