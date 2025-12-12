@@ -232,11 +232,20 @@ fn create_signer_set(num_signers: usize) -> (Vec<BMuSig2Signer>, Vec<Affine>) {
 async fn main() -> anyhow::Result<()> {
     println!("🧪 BMuSig2 (Spartan) End-to-End On-Chain Verification Test\n");
     
-    // Get number of signers from command line (default: 3)
-    let num_signers: usize = std::env::args()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(10);
+    // Parse arguments: [num_signers] [trials]
+    let args: Vec<String> = std::env::args().collect();
+    let num_signers: usize = if args.len() > 1 {
+        args[1].parse().unwrap_or(10)
+    } else {
+        10
+    };
+    let trials: usize = if args.len() > 2 {
+        args[2].parse().unwrap_or(1)
+    } else {
+        1
+    };
+    
+    println!("Configuration: {} signers, {} trials", num_signers, trials);
     
     // Get workspace root for circuit files (this is the repo root)
     let workspace_root = std::env::current_dir()?
@@ -253,79 +262,136 @@ async fn main() -> anyhow::Result<()> {
     let init_time = init_start.elapsed();
     println!("   Circuit initialized in {:?}", init_time);
     
-    // ========== Step 1: Run BMuSig2 protocol ==========
+    // ========== Step 1: Run BMuSig2 protocol (with trials) ==========
     println!("\n📝 Step 1: Running BMuSig2 (Spartan) protocol...");
     
     let message = b"Test message for BMuSig2 E2E";
     
-    // Create signers
-    let (mut signers, pubkeys) = create_signer_set(num_signers);
-    println!("   Created {} signers", num_signers);
+    // Accumulators for timing across trials
+    let mut total_issuance = std::time::Duration::new(0, 0);
+    let mut total_proof_gen = std::time::Duration::new(0, 0);
+    let mut total_proof_ver = std::time::Duration::new(0, 0);
+    let mut total_offchain_verify = std::time::Duration::new(0, 0);
     
-    // Compute aggregated public key
-    let x_agg = compute_agg_pubkey(&pubkeys);
-    let x_agg_affine = x_agg.into_affine();
-    let (x_agg_x, x_agg_y) = point_to_u256(&x_agg_affine);
-    println!("   X_agg.x = 0x{:064x}", x_agg_x);
+    // For final on-chain verification, we need to save the last trial's values
+    let mut last_signature: Vec<u8> = Vec::new();
+    let mut last_x_agg = Projective::zero();
+    let mut last_x_agg_affine: Option<Affine> = None;
     
-    // Create user
-    let mut user = BMuSig2User::with_workspace(pubkeys.clone(), message.to_vec(), workspace_root.clone());
-    
-    // Run protocol
-    let mut responses: Vec<ProtocolMessage> = Vec::new();
-    let start = std::time::Instant::now();
-    
-    // Step 1: User Init
-    let user_msg = user.next_step(&responses).map_err(|e| anyhow::anyhow!(e))?;
-    let init_msg = user_msg.ok_or_else(|| anyhow::anyhow!("Expected Init message"))?;
-    
-    // Measure Init message size
-    if let ProtocolMessage::Init(commitment) = &init_msg {
-        println!("   Init message size: {} bytes", commitment.len());
-    }
+    for trial in 0..trials {
+        if trials > 1 {
+            println!("\n--- Trial {}/{} ---", trial + 1, trials);
+        }
+        
+        // Create signers
+        let (mut signers, pubkeys) = create_signer_set(num_signers);
+        if trial == 0 {
+            println!("   Created {} signers", num_signers);
+        }
+        
+        // Compute aggregated public key
+        let x_agg = compute_agg_pubkey(&pubkeys);
+        let x_agg_affine = x_agg.into_affine();
+        
+        // Create user
+        let mut user = BMuSig2User::with_workspace(pubkeys.clone(), message.to_vec(), workspace_root.clone());
+        
+        // Run protocol
+        let mut responses: Vec<ProtocolMessage> = Vec::new();
+        let start = std::time::Instant::now();
+        
+        // Step 1: User Init
+        let user_msg = user.next_step(&responses).map_err(|e| anyhow::anyhow!(e))?;
+        let init_msg = user_msg.ok_or_else(|| anyhow::anyhow!("Expected Init message"))?;
 
-    // Step 2: Signers respond with nonces
-    responses.clear();
-    for signer in signers.iter_mut() {
-        let response = signer.handle_step(&init_msg).map_err(|e| anyhow::anyhow!(e))?;
-        responses.push(response);
+        // Step 2: Signers respond with nonces
+        responses.clear();
+        for signer in signers.iter_mut() {
+            let response = signer.handle_step(&init_msg).map_err(|e| anyhow::anyhow!(e))?;
+            responses.push(response);
+        }
+        
+        // Step 3: User computes challenge + NIZK proof (expensive!)
+        if trial == 0 {
+            println!("   Generating Spartan NIZK proof (this may take a while)...");
+        }
+        let user_msg = user.next_step(&responses).map_err(|e| anyhow::anyhow!(e))?;
+        let challenge_msg = user_msg.ok_or_else(|| anyhow::anyhow!("Expected challenge message"))?;
+        
+        // Get accurate NIZK proof generation time from protocol internals
+        let proof_time = user.get_proof_gen_time().unwrap_or_default();
+        total_proof_gen += proof_time;
+        
+        // Step 4: Signers verify proof + generate partial signatures
+        responses.clear();
+        for signer in signers.iter_mut() {
+            let response = signer.handle_step(&challenge_msg).map_err(|e| anyhow::anyhow!(e))?;
+            let verify_time = signer.get_proof_ver_time().unwrap_or_default();
+            total_proof_ver += verify_time;
+            responses.push(response);
+        }
+        
+        // Step 5: User finalizes
+        let _ = user.next_step(&responses).map_err(|e| anyhow::anyhow!(e))?;
+        
+        // Get final signature
+        let signature = user.finalize().map_err(|e| anyhow::anyhow!(e))?;
+        let issuance_time = start.elapsed();
+        total_issuance += issuance_time;
+        
+        if trial == 0 {
+            println!("   ✅ Protocol complete in {:?}", issuance_time);
+            println!("   Signature size: {} bytes", signature.len());
+            
+            // Measure message sizes (only first trial)
+            if let ProtocolMessage::Init(commitment) = &init_msg {
+                println!("   Init message size: {} bytes", commitment.len());
+            }
+            if let ProtocolMessage::Round1(payload) = &challenge_msg {
+                println!("   Proof message size: {} bytes", payload.len());
+            }
+        }
+        
+        // Off-chain verification
+        if signature.len() >= 65 {
+            let r_prime: Projective = CanonicalDeserialize::deserialize_compressed(&signature[0..33])?;
+            let s_prime: Fr = CanonicalDeserialize::deserialize_compressed(&signature[33..65])?;
+            let msg_hash = compute_msg_hash(message);
+            
+            let offchain_verify_start = std::time::Instant::now();
+            let offchain_valid = bmusig_spartan::verify_schnorr_signature(
+                &r_prime,
+                &s_prime,
+                &x_agg,
+                &msg_hash,
+            );
+            total_offchain_verify += offchain_verify_start.elapsed();
+            
+            if !offchain_valid {
+                return Err(anyhow::anyhow!("Off-chain signature verification failed!"));
+            }
+        }
+        
+        // Save last trial's values for on-chain verification
+        last_signature = signature;
+        last_x_agg = x_agg;
+        last_x_agg_affine = Some(x_agg_affine);
     }
     
-    // Step 3: User computes challenge + NIZK proof (expensive!)
-    println!("   Generating Spartan NIZK proof (this may take a while)...");
-    let user_msg = user.next_step(&responses).map_err(|e| anyhow::anyhow!(e))?;
-    let challenge_msg = user_msg.ok_or_else(|| anyhow::anyhow!("Expected challenge message"))?;
+    // Print timing averages
+    println!("\n📊 TIMING RESULTS (Spartan) - Average over {} trials:", trials);
+    println!("   ============================================");
+    println!("   Issuance Time (Total):   {:?}", total_issuance / trials as u32);
+    println!("      └─ Proof Generation:  {:?}", total_proof_gen / trials as u32);
+    println!("      └─ Proof Verification (per signer): {:?}", total_proof_ver / (trials * num_signers) as u32);
+    println!("   Off-chain Verify Time:   {:?}", total_offchain_verify / trials as u32);
     
-    // Get accurate NIZK proof generation time from protocol internals
-    let proof_time = user.get_proof_gen_time().unwrap_or_default();
-    println!("   ⚡ Proof generation: {:?}", proof_time);
+    // Parse last signature for on-chain verification
+    let signature = last_signature;
+    let x_agg = last_x_agg;
+    let x_agg_affine = last_x_agg_affine.unwrap();
+    let (x_agg_x, x_agg_y) = point_to_u256(&x_agg_affine);
     
-    // Step 4: Signers verify proof + generate partial signatures
-    responses.clear();
-    for signer in signers.iter_mut() {
-        let response = signer.handle_step(&challenge_msg).map_err(|e| anyhow::anyhow!(e))?;
-        let verify_time = signer.get_proof_ver_time().unwrap_or_default();
-        println!("  Proof verification : {:?}", verify_time);
-        responses.push(response);
-    }
-    
-    // Step 5: User finalizes
-    let _ = user.next_step(&responses).map_err(|e| anyhow::anyhow!(e))?;
-    
-    // Get final signature
-    let signature = user.finalize().map_err(|e| anyhow::anyhow!(e))?;
-    let issuance_time = start.elapsed();
-    
-    println!("   ✅ Protocol complete in {:?}", issuance_time);
-    println!("   Total issuance: {:?}", issuance_time);
-    println!("   Signature size: {} bytes", signature.len());
-    
-    // Measure Round 1 (Proof) message size
-    if let ProtocolMessage::Round1(payload) = &challenge_msg {
-        println!("   Proof message size: {} bytes", payload.len());
-    }
-    
-    // Parse signature: R' (33 bytes compressed) || s' (32 bytes)
     if signature.len() < 65 {
         return Err(anyhow::anyhow!("Signature too short: {} bytes", signature.len()));
     }
@@ -339,34 +405,10 @@ async fn main() -> anyhow::Result<()> {
     let s_prime: Fr = CanonicalDeserialize::deserialize_compressed(&signature[33..65])?;
     let s_u256 = fr_to_u256(&s_prime);
     
-    println!("\n   Signature components:");
+    println!("\n   Signature components (last trial):");
     println!("   R'.x = 0x{:064x}", r_x);
     println!("   R'.y = 0x{:064x}", r_y);
     println!("   s'   = 0x{:064x}", s_u256);
-    
-    // ========== Off-chain signature verification ==========
-    println!("\n🔐 Off-chain Signature Verification...");
-    
-    // Compute msg_hash for verification (reused later for on-chain)
-    let msg_hash = compute_msg_hash(message);
-    
-    let offchain_verify_start = std::time::Instant::now();
-    // Use the exported verify_schnorr_signature function
-    let offchain_valid = bmusig_spartan::verify_schnorr_signature(
-        &r_prime,
-        &s_prime,
-        &x_agg,
-        &msg_hash,
-    );
-    let offchain_verify_time = offchain_verify_start.elapsed();
-    
-    println!("   Off-chain verification: {} in {:?}", 
-             if offchain_valid { "✅ PASSED" } else { "❌ FAILED" },
-             offchain_verify_time);
-    
-    if !offchain_valid {
-        return Err(anyhow::anyhow!("Off-chain signature verification failed!"));
-    }
     
     // ========== Step 2: Start Anvil and deploy contract ==========
     println!("\n🔧 Step 2: Starting Anvil and deploying contract...");
@@ -405,7 +447,8 @@ async fn main() -> anyhow::Result<()> {
     // ========== Step 3: Call on-chain verification ==========
     println!("\n🔍 Step 3: Calling on-chain verification (optimized ecrecover)...");
     
-    // msg_hash already computed above for off-chain verification
+    // Compute msg_hash for on-chain verification
+    let msg_hash = compute_msg_hash(message);
     let msg_hash_u256 = U256::from_little_endian(&msg_hash);
     
     println!("   msg_hash (LE): 0x{:064x}", msg_hash_u256);
@@ -468,18 +511,19 @@ async fn main() -> anyhow::Result<()> {
     
     let gas_used = receipt.gas_used.unwrap_or_default().as_u64();
     
-    println!("\n📊 RESULTS:");
+    println!("\n📊 FINAL RESULTS (BMuSig2 Spartan):");
     println!("   ════════════════════════════════════════");
-    println!("   Scheme:           BMuSig2 (Spartan NIZK)");
-    println!("   Signers:          {}", num_signers);
-    println!("   Circuit init:     {:?}", init_time);
-    println!("   Proof generation: {:?}", proof_time);
-    println!("   Total issuance:   {:?}", issuance_time);
-    println!("   Signature bytes:  {}", signature.len());
-    println!("   Off-chain verify: {:?}", offchain_verify_time);
-    println!("   Deploy gas:       {}", deploy_gas);
-    println!("   Verify gas:       {} ⬅️ O(1) ecrecover!", gas_used);
-    println!("   TX hash:          {:?}", receipt.transaction_hash);
+    println!("   Signers:             {}", num_signers);
+    println!("   Trials:              {}", trials);
+    println!("   Circuit init:        {:?}", init_time);
+    println!("   Avg Issuance Time:   {:?}", total_issuance / trials as u32);
+    println!("      └─ Proof Gen:     {:?}", total_proof_gen / trials as u32);
+    println!("      └─ Proof Ver:     {:?} (per signer)", total_proof_ver / (trials * num_signers) as u32);
+    println!("   Avg Off-chain Verify:{:?}", total_offchain_verify / trials as u32);
+    println!("   Signature bytes:     {}", signature.len());
+    println!("   Deploy gas:          {}", deploy_gas);
+    println!("   Verify gas:          {} ⬅️ O(1) ecrecover!", gas_used);
+    println!("   TX hash:             {:?}", receipt.transaction_hash);
     println!("   ════════════════════════════════════════");
     
     

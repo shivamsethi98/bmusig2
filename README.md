@@ -1,207 +1,145 @@
-# blindSchnorrMultiSigner
+# Blind Multi-Signature Schemes
 
-**Blind Multi-Signature Schemes with On-Chain Verification**
-
-Implementation of blind Schnorr multi-signatures with optimized on-chain verification using the `ecrecover` precompile trick for massive gas savings.
+Implementation and benchmarks for blind multi-signature schemes from [CCS'24](https://eprint.iacr.org/2024/1406).
 
 ## Schemes
 
-| Scheme | Curve | NIZK System | Field | On-Chain Verify Gas | Status |
-|--------|-------|-------------|-------|---------------------|--------|
-| **Snowblind** | secp256k1 | None (Schnorr) | - | ~143K (optimized) | ✅ Working |
-| **BMuSig2-Spartan** | secp256k1 | Spartan NIZK | secq256k1 | ~256K (optimized) | ✅ Working |
-| **BMuSig2-BJB** | Baby Jubjub | Groth16 | BN254 | TBD | 🔧 In Progress |
+| Scheme | Curve | Proof System | On-chain Verification |
+|--------|-------|--------------|----------------------|
+| **BM_SB (Snowblind)** | secp256k1 | None | O(n) - ecrecover per signer |
+| **BMuSig2 (Spartan)** | secp256k1 | Spartan NIZK | O(1) - constant |
+| **BMuSig2 (BJB)** | Baby Jubjub | Groth16 | O(1) - constant |
 
-## Project Structure
+## Requirements
 
-```
-blindSchnorrMultiSigner/
-├── schemes/
-│   ├── bm_sb/              # Snowblind (Blind Schnorr on secp256k1)
-│   ├── bmusig_spartan/     # BMuSig2 with Spartan NIZK (secp256k1)
-│   └── bjb_bmusig2/        # BMuSig2 with Groth16 (Baby Jubjub)
-├── circom_circuits/        # Circom circuit definitions
-│   ├── BMuSig2_secp256k1/  # For Spartan variant (secq256k1 field)
-│   ├── BMuSig2_bjb/        # For Groth16 variant (BN254 field)
-│   ├── secp256k1/          # Curve arithmetic circuits
-│   └── circomlib/          # Standard library (cloned from iden3/circomlib)
-├── spartan-ecdsa/          # Local fork of spartan-ecdsa (integrated)
-├── contracts/              # Solidity verifiers
-├── eval/                   # E2E tests and benchmarks
-├── scripts/                # Setup and build scripts
-└── common/                 # Shared crypto utilities
-```
-
-## Quick Start
-
-### Prerequisites
-
-- **Rust 1.88** (specified in `rust-toolchain` - max version compatible with wasmer)
-- **Git** for cloning repositories
-- **Foundry** for Solidity testing (`forge`, `anvil`)
-
-**Circom Compilers** (two different compilers required):
-
-| Compiler | Version | Use Case | Field |
-|----------|---------|----------|-------|
-| `circom` | 2.1.2+ | BJB/BN254 circuits | BN254 scalar field |
-| `circom-secq` | 2.1.2 | secp256k1 circuits | secq256k1 field |
-
-### Installing Circom Compilers
-
+### Rust
 ```bash
-# 1. Install standard circom (for BJB/BN254 circuits)
-git clone https://github.com/iden3/circom.git
-cd circom
-cargo build --release
-cargo install --path circom
-cd ..
-
-# 2. Install circom-secq (for secp256k1/secq256k1 circuits)
-git clone https://github.com/personaelabs/circom-secq.git
-cd circom-secq
-cargo build --release
-sudo cp target/release/circom /usr/local/bin/circom-secq
-cd ..
-
-# Verify both are installed
-circom --version        # Should show 2.1.2+ (standard)
-circom-secq --version   # Should show 2.1.2 (secq fork)
+# Requires Rust 1.88 (for wasmer compatibility)
+rustup install 1.88
+rustup default 1.88
+# Or use the rust-toolchain file (automatic)
 ```
 
-### Setup
-
+### Circom (for BMuSig2)
 ```bash
-# Clone the repository
-git clone https://github.com/shivamsethi98/blindSchnorrMultiSigner.git
-cd blindSchnorrMultiSigner
+# Standard circom (for BJB/BN254 circuits)
+git clone https://github.com/iden3/circom
+cd circom && cargo install --path circom
 
-# Run setup script (clones circomlib, compiles circuits, builds Rust)
-./scripts/setup_circom.sh
-
-# Or with force recompile
-./scripts/setup_circom.sh --force
-```
-
-### Manual Circuit Compilation
-
-If you prefer to compile circuits manually:
-
-```bash
-# BMuSig2 secp256k1 circuit (requires circom-secq for secq256k1 field)
-cd circom_circuits/BMuSig2_secp256k1
-circom-secq bmusig2_secp256k1.circom --r1cs --wasm --sym -o build/ -l ..
-cd ../..
-
-# BMuSig2 BJB circuit (uses standard circom for BN254 field)
-cd circom_circuits/BMuSig2_bjb
-circom bmusig2_bjb.circom --r1cs --wasm --sym -o build/ -l ..
-cd ../..
-```
-
-### Run E2E Tests
-
-```bash
-# Snowblind (no circuit compilation needed - pure Schnorr)
-cargo run --bin snowblind_e2e --release
-cargo run --bin snowblind_optimized_e2e --release
-
-# BMuSig2 Spartan (requires compiled secp256k1 circuit)
-cargo run --bin bmusig2_e2e --release
-cargo run --bin bmusig2_optimized_e2e --release
-```
-
-## Why Two Circom Compilers?
-
-The BMuSig2-Spartan scheme uses **secq256k1** as the constraint field (the scalar field of secp256k1), which enables efficient ECDSA verification inside circuits. Standard circom only supports BN254's scalar field.
-
-| Circuit | Compiler | Constraint Field | Why |
-|---------|----------|------------------|-----|
-| `bmusig2_secp256k1.circom` | `circom-secq` | secq256k1 | Native secp256k1 arithmetic |
-| `bmusig2_bjb.circom` | `circom` | BN254 | Standard Groth16 with Baby Jubjub |
-
-## Gas Optimization
-
-The optimized verifiers use the `ecrecover` precompile for scalar multiplication, achieving:
-
-- **Snowblind**: 2.26M → 143K gas (**93% reduction**)
-- **BMuSig2-Spartan**: 1.02M → 256K gas (**74% reduction**)
-
-See [contracts/GAS_OPTIMIZATION.md](contracts/GAS_OPTIMIZATION.md) for details.
-
-## Dependencies
-
-### Rust (Workspace)
-
-All Arkworks dependencies unified at **v0.5.0**:
-
-```toml
-ark-secp256k1 = "0.5.0"
-ark-bn254 = "0.5.0"
-ark-ed-on-bn254 = "0.5.0"
-ark-groth16 = "0.5.0"
-ark-circom = "0.5.0"
-# ... see Cargo.toml for full list
-```
-
-### Circom Libraries
-
-- `circomlib` - Standard circuits (poseidon, babyjub, bitify, etc.)
-- `poseidon_secq.circom` - Poseidon hash for secq256k1 field
-- Custom secp256k1 arithmetic circuits (add, double, mul)
-
-## Architecture
-
-### Snowblind (bm_sb)
-
-Standard blind Schnorr signatures on secp256k1:
-1. Signer generates nonce `R = r*G`
-2. User blinds: `R' = R + α*G + β*X`, `c' = H(R', m) + β`
-3. Signer computes: `s' = r + c'*x`
-4. User unblinds: `s = s' + α`
-5. Verify: `s*G == R' + c*X`
-
-### BMuSig2 (bmusig_spartan, bjb_bmusig2)
-
-MuSig2-style multi-signatures with blind issuance:
-1. Multi-signer key aggregation: `X_agg = Σ μ_i * X_i`
-2. Two-round nonce aggregation
-3. NIZK proof of correct signature structure
-4. On-chain verification with ecrecover optimization
-
-## Troubleshooting
-
-### "pragma version not supported"
-
-Make sure you're using the correct compiler:
-- `bmusig2_bjb.circom` → use `circom` (standard)
-- `bmusig2_secp256k1.circom` → use `circom-secq`
-
-### "circom-secq not found"
-
-Install from the personaelabs fork:
-```bash
-git clone https://github.com/personaelabs/circom-secq.git
+# circom-secq (for secp256k1/Spartan circuits)
+git clone https://github.com/DanTehrani/circom-secq
 cd circom-secq && cargo build --release
 sudo cp target/release/circom /usr/local/bin/circom-secq
 ```
 
-### rust-analyzer version mismatch
+### Foundry (for Solidity contracts)
+```bash
+curl -L https://foundry.paradigm.xyz | bash
+foundryup
+```
 
-The project uses Rust 1.88 (max version compatible with wasmer). If rust-analyzer complains, you can ignore the warning or configure rust-analyzer to use a different toolchain for analysis only.
+## Setup
 
-## Papers
+### 1. Install circomlib
+```bash
+cd circom_circuits
+git clone https://github.com/iden3/circomlib.git
+cd ..
+```
 
-- **Blind Schnorr Signatures**: [AsiaCCS 2025](BlindMusig2__AsiaCCS_2025.pdf)
-- **Concurrent Blind Signatures**: [EPRINT 2024/1406](2024-1406-1.pdf)
+### 2. Compile Circom circuits
+```bash
+# These commands compile circuits into the exact `circom_circuits/**/build/` paths
+# that the Rust code expects (see `schemes/*/nizk.rs`).
 
-## License
+# BMuSig2 BJB (Baby Jubjub - BN254 field)
+mkdir -p circom_circuits/BMuSig2_bjb/build
+circom circom_circuits/BMuSig2_bjb/bmusig2_bjb.circom \
+	--r1cs --wasm --sym \
+	-o circom_circuits/BMuSig2_bjb/build \
+	-l circom_circuits
 
-MIT
+# BMuSig2 Spartan (secp256k1 scalar field / secq256k1) - requires circom-secq
+mkdir -p circom_circuits/BMuSig2_secp256k1/build
+circom-secq --prime secq256k1 circom_circuits/BMuSig2_secp256k1/bmusig2_secp256k1.circom \
+	--r1cs --wasm --sym \
+	-o circom_circuits/BMuSig2_secp256k1/build \
+	-l circom_circuits
 
-## Acknowledgments
+# (Optional) standalone BJB signature verification circuit (compile only)
+# mkdir -p circom_circuits/BJB_SigVerify/build
+# circom circom_circuits/BJB_SigVerify/bjb_sig_verify.circom \
+#   --r1cs --wasm --sym \
+#   -o circom_circuits/BJB_SigVerify/build \
+#   -l circom_circuits/circomlib/circuits
+```
 
-- [spartan-ecdsa](https://github.com/personaelabs/spartan-ecdsa) by Personae Labs
-- [circom-secq](https://github.com/personaelabs/circom-secq) by Personae Labs
-- [circomlib](https://github.com/iden3/circomlib) by iden3
-- [ark-circom](https://github.com/arkworks-rs/circom-compat) by Arkworks
+### 3. Build Rust workspace
+```bash
+cargo build --release
+```
+
+### 4. Build Solidity contracts
+```bash
+cd contracts
+forge install
+forge build
+cd ..
+```
+
+## Running Benchmarks
+
+### End-to-End Tests
+```bash
+# Snowblind (BM_SB) - n signers, t trials
+cargo run --bin snowblind_e2e --release -- <signers> <trials>
+
+# BMuSig2 Spartan - n signers, t trials
+cargo run --bin bmusig2_e2e_spartan --release -- <signers> <trials>
+
+# BMuSig2 BJB (Groth16) - n signers, t trials
+cargo run --bin bmusig2_e2e_bjb --release -- <signers> <trials>
+```
+
+### Example
+```bash
+# 10 signers, 3 trials
+cargo run --bin snowblind_e2e --release -- 10 3
+cargo run --bin bmusig2_e2e_spartan --release -- 10 3
+cargo run --bin bmusig2_e2e_bjb --release -- 10 3
+```
+
+## Project Structure
+
+```
+├── schemes/
+│   ├── bm_sb/          # BM_SB (Snowblind) implementation
+│   ├── bmusig_spartan/ # BMuSig2 with Spartan NIZK (secp256k1)
+│   └── bjb_bmusig2/    # BMuSig2 with Groth16 (Baby Jubjub)
+├── contracts/          # Solidity verifiers
+│   └── src/
+│       ├── SnowblindVerifier.sol
+│       └── BMuSig2Verifier.sol
+├── eval/
+│   └── src/bin/        # E2E benchmarks
+├── circom_circuits/    # Circom circuit definitions
+│   ├── BMuSig2_secp256k1/
+│   ├── BMuSig2_bjb/
+│   └── circomlib/      # (clone here)
+├── spartan-ecdsa/      # Spartan prover/verifier
+└── common/             # Shared traits
+```
+
+## Gas Costs (On-chain Verification)
+
+| Scheme | 1 signer | 10 signers | 100 signers |
+|--------|----------|------------|-------------|
+| BM_SB  | ~12k     | ~67k       | ~620k       |
+| BMuSig2| ~6k      | ~6k        | ~6k         |
+
+BMuSig2 achieves O(1) verification via key aggregation + NIZK proof.
+
+## References
+
+- [Blind Multisignatures for Anonymous Tokens (CCS'24)](https://eprint.iacr.org/2024/1406)
+- [Snowblind: A Threshold Blind Signature](https://eprint.iacr.org/2023/1228)

@@ -38,6 +38,7 @@ use rand::Rng;
 use crate::poseidon::{PoseidonHasher, PoseidonEx, poseidon_sponge_7};
 use crate::nizk::{BJBPoint, BJBPublicInputs, BJBWitness};
 
+
 // ============================================================================
 // Field Conversions
 // ============================================================================
@@ -246,6 +247,8 @@ pub fn to_ark_affine(p: &EdwardsProjective) -> EdwardsAffine {
 /// 
 /// Paper formula: a_i := H_agg(K, X_i) where K is the set of all public keys
 /// The hash includes all public keys to bind the coefficient to the signing set
+
+
 pub fn compute_key_agg_coeff(all_pks: &[EdwardsAffine], pk_i: &EdwardsAffine) -> BN254Fr {
     use crate::poseidon::PoseidonHasher;
     
@@ -599,15 +602,6 @@ pub fn aggregate_public_keys(pks: &[EdwardsAffine]) -> EdwardsAffine {
     aggregate_public_keys_musig2(pks)
 }
 
-/// Simple sum of public keys (NO rogue-key protection - use only for testing)
-/// Input: circomlib-form points, Output: circomlib-form point
-#[allow(dead_code)]
-pub fn aggregate_public_keys_simple(pks: &[EdwardsAffine]) -> EdwardsAffine {
-    let sum: EdwardsProjective = pks.iter()
-        .map(|pk| EdwardsProjective::from(circ_to_ark(pk)))
-        .fold(EdwardsProjective::zero(), |acc, pk| acc + pk);
-    to_affine(&sum)
-}
 
 /// Aggregate nonces
 /// Input: circomlib-form points, Output: circomlib-form point

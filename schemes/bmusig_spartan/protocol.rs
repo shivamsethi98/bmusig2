@@ -35,6 +35,7 @@ use ff::PrimeField as FfPrimeField;
 
 /// Per-session state for a BMuSig2 signer
 #[derive(Clone)]
+#[allow(non_snake_case)]
 pub struct BMuSig2SignerSession {
     pub r1: Fr,           // First nonce secret
     pub r2: Fr,           // Second nonce secret  
@@ -85,10 +86,15 @@ impl BMuSig2Signer {
         
         let r1 = Fr::rand(&mut rng);
         let r2 = Fr::rand(&mut rng);
-        let R1 = g * r1;
-        let R2 = g * r2;
+        let r1_pub = g * r1;
+        let r2_pub = g * r2;
         
-        self.session = Some(BMuSig2SignerSession { r1, r2, R1, R2 });
+        self.session = Some(BMuSig2SignerSession {
+            r1,
+            r2,
+            R1: r1_pub,
+            R2: r2_pub,
+        });
     }
 
     /// Compute partial signature: s_i = r1 + b*r2 + c*a_i*x_i
@@ -155,9 +161,9 @@ impl BlindProtocolSigner for BMuSig2Signer {
                 let proof = BMuSig2Proof::from_bytes(proof_bytes.to_vec());
                 
                 // Verify commitment matches
-                if let Some(stored_C) = self.commitment {
-                    let stored_C_affine = stored_C.into_affine();
-                    let (c0_x, c0_y) = crate::nizk::ark_point_to_bytes(&stored_C_affine);
+                if let Some(stored_c) = self.commitment {
+                    let stored_c_affine = stored_c.into_affine();
+                    let (c0_x, c0_y) = crate::nizk::ark_point_to_bytes(&stored_c_affine);
                     
                     if public_inputs.c0.0 != c0_x || public_inputs.c0.1 != c0_y {
                         return Err("Commitment C in proof does not match Init commitment".into());

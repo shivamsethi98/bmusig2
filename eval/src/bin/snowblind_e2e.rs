@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
 use bm_sb::{BMSBUser, create_signer_set, verify_bmsb_signature};
-use bm_sb::ark_types::{Affine, Fr, CanonicalSerialize, CanonicalDeserialize, AffineRepr, CurveGroup, Projective, PrimeField, PrimeGroup, Zero};
+use bm_sb::ark_types::{Affine, Fr, CanonicalSerialize, CanonicalDeserialize, AffineRepr, CurveGroup, Projective, PrimeField, PrimeGroup};
 
 // Verifier ABI
 abigen!(

@@ -48,7 +48,6 @@ pub mod nizk;
 pub mod poseidon;
 pub mod protocol;
 pub mod signer;
-pub mod user;
 
 // Re-export main types for convenience
 pub use nizk::{
@@ -64,4 +63,3 @@ pub use protocol::{
     BJBMuSig2Signer, BJBMuSig2User,
 };
 pub use signer::Signer;
-pub use user::User;

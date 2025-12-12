@@ -1,3 +1,5 @@
+#![allow(non_snake_case)]
+
 mod circom_reader;
 
 use circom_reader::{load_r1cs_from_bin_file, R1CS};
