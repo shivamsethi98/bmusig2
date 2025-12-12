@@ -70,12 +70,7 @@ circom-secq --prime secq256k1 circom_circuits/BMuSig2_secp256k1/bmusig2_secp256k
 	-o circom_circuits/BMuSig2_secp256k1/build \
 	-l circom_circuits
 
-# (Optional) standalone BJB signature verification circuit (compile only)
-# mkdir -p circom_circuits/BJB_SigVerify/build
-# circom circom_circuits/BJB_SigVerify/bjb_sig_verify.circom \
-#   --r1cs --wasm --sym \
-#   -o circom_circuits/BJB_SigVerify/build \
-#   -l circom_circuits/circomlib/circuits
+
 ```
 
 ### 3. Build Rust workspace
@@ -135,8 +130,3 @@ cargo run --bin bmusig2_e2e_bjb --release -- 10 3
 ```
 
 
-
-## References
-
-- [Blind Multisignatures for Anonymous Tokens (CCS'24)](https://eprint.iacr.org/2024/1406)
-- [Snowblind: A Threshold Blind Signature](https://eprint.iacr.org/2023/1228)
