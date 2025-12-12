@@ -1,7 +1,3 @@
-# Blind Multi-Signature Schemes
-
-Implementation and benchmarks for blind multi-signature schemes from [CCS'24](https://eprint.iacr.org/2024/1406).
-
 ## Schemes
 
 | Scheme | Curve | Proof System | On-chain Verification |
@@ -14,6 +10,10 @@ Implementation and benchmarks for blind multi-signature schemes from [CCS'24](ht
 
 ### Rust
 ```bash
+# Install Cargo/Rust (if you don't already have it)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+
 # Requires Rust 1.88 (for wasmer compatibility)
 rustup install 1.88
 rustup default 1.88
@@ -44,6 +44,10 @@ foundryup
 ```bash
 cd circom_circuits
 git clone https://github.com/iden3/circomlib.git
+
+# Copy secq256k1 Poseidon files into circomlib (used by Spartan/secp256k1 circuits)
+cp -f poseidon_secq.circom poseidon_constants_secq.circom circomlib/circuits/
+
 cd ..
 ```
 
@@ -130,14 +134,7 @@ cargo run --bin bmusig2_e2e_bjb --release -- 10 3
 └── common/             # Shared traits
 ```
 
-## Gas Costs (On-chain Verification)
 
-| Scheme | 1 signer | 10 signers | 100 signers |
-|--------|----------|------------|-------------|
-| BM_SB  | ~12k     | ~67k       | ~620k       |
-| BMuSig2| ~6k      | ~6k        | ~6k         |
-
-BMuSig2 achieves O(1) verification via key aggregation + NIZK proof.
 
 ## References
 
