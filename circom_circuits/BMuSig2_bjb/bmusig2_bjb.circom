@@ -380,7 +380,6 @@ template BJB_BMuSig2(n) {
     
     b === hashB.out;
 
-    // STEP 3: Trust host-supplied aggregated nonce R (no in-circuit check)
     signal R_eff_x;
     signal R_eff_y;
     R_eff_x <== R[0];
@@ -453,7 +452,7 @@ template BJB_BMuSig2(n) {
     hash.inputs[1] <== X[0];
     hash.inputs[2] <== msg;
     
-    // Use the fixed verification that handles field overflow
+    
     component verifyC = verify_c_mod_q(); 
     verifyC.hash_out <== hash.out;
     verifyC.beta <== beta;

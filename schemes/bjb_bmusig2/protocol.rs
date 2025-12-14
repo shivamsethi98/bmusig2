@@ -517,7 +517,7 @@ impl BJBMuSig2User {
 }
 
 
-/// Input: circomlib-form points, Output: circomlib-form point
+
 pub fn aggregate_public_keys(pks: &[EdwardsAffine]) -> EdwardsAffine {
     aggregate_public_keys_musig2(pks)
 }

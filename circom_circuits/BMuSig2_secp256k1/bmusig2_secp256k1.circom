@@ -139,11 +139,8 @@ template BMuSig2(n) {
     var msg = hashVal.out;
     log("Message hash:", msg);
 
-    // ========================================================================
-    // STEP 2: Verify nonce coefficient b = H_non(X, R1, R2, m)
-    // This is CRITICAL for preventing ROS attacks in the blind multi-sig setting
-    // Uses Poseidon sponge construction since secq256k1 only has t=3 constants
-    // ========================================================================
+
+
     log("Step 2: Verifying nonce coefficient b (Poseidon sponge)");
     
     component hashB = PoseidonSponge7();

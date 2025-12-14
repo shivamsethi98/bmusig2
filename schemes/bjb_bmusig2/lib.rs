@@ -3,7 +3,6 @@ pub mod poseidon_bn254;
 pub mod nizk;
 pub mod poseidon;
 pub mod protocol;
-pub mod signer;
 
 // Re-export main types for convenience
 pub use nizk::{
@@ -18,4 +17,5 @@ pub use protocol::{
     verify_signature, compute_k_hint,
     BJBMuSig2Signer, BJBMuSig2User,
 };
-pub use signer::Signer;
+
+

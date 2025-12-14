@@ -22,7 +22,7 @@ import "./EcrecoverEcMul.sol";
  *   - (hyX, hyY): h^ȳ verified via ecmulVerify(H, ȳ, witness)
  *   - (pkExpX[i], pkExpY[i]): pk_i^{c̄_i + ȳ³} verified via ecmulVerify
  *
- * ## Complexity: O(n) for n signers (no key aggregation)
+ * ## Complexity: O(n) for n signers 
  */
 contract SnowblindVerifier {
     using EcrecoverEcMul for *;

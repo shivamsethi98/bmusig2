@@ -134,6 +134,6 @@ cargo run --bin e2e_bjb --release -- 10 3
 │   ├── BMuSig2_secp256k1/
 │   ├── BMuSig2_bjb/
 │   └── circomlib/      # (clone here)
-├── spartan-ecdsa/      # Spartan prover/verifier
+├── spartan-ecdsa/      # Spartan prover/verifier(cloned from https://github.com/personaelabs/spartan-ecdsa; used locally with minor compatibility changes for our scheme)
 └── common/             # Shared traits
 ```

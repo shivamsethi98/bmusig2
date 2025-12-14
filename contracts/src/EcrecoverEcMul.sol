@@ -17,18 +17,7 @@ pragma solidity ^0.8.20;
  * Instead of computing scalar*P on-chain (expensive), the caller provides a "witness" (qx, qy)
  * claiming it equals scalar*P. The contract verifies this claim in ~3K gas using ecrecover.
  *
- * ## Gas costs
- * - ecrecover precompile: ~3,000 gas
- * - keccak256(64 bytes): ~36 gas  
- * - Total ecmulVerify: ~3,100 gas
- * - vs EllipticCurve.ecMul: ~200,000-400,000 gas (pure Solidity)
- *
- * ## Security note
  * 
- * TODO: Consider adding isOnCurve checks for witness points in production.
- * A malicious witness that passes ecmulVerify but is not on the curve could potentially
- * cause issues. However, the final equality check in signature verification should catch
- * any invalid witnesses since the equation won't balance.
  */
 library EcrecoverEcMul {
     // secp256k1 group order
