@@ -7,7 +7,6 @@ use serde::{Serialize, Deserialize};
 
 use crate::witness::{self, CircuitInput};
 
-/// Global circuit instance - loaded once and reused
 static CIRCUIT_INSTANCE: OnceLock<Instance> = OnceLock::new();
 static NIZK_GENS: OnceLock<NIZKGens> = OnceLock::new();
 
@@ -25,12 +24,10 @@ pub struct BMuSig2Proof {
 }
 
 impl BMuSig2Proof {
-    /// Create a proof from bytes
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         Self { proof_bytes: bytes }
     }
     
-    /// Get the proof size in bytes
     pub fn size(&self) -> usize {
         self.proof_bytes.len()
     }
@@ -39,15 +36,10 @@ impl BMuSig2Proof {
 
 #[derive(Clone, Debug)]
 pub struct BMuSig2Witness {
-    /// Encryption randomness ρ
     pub rho: [u8; 32],
-    /// Transaction data (1 element, hashed inside circuit to get message)
     pub witness_data: [[u8; 32]; 1],
 }
 
-/// Public inputs for the BMuSig2 NIZK circuit
-/// Order from main component: {public [X, R1, R2, b, c, C0, Cmsg, ek]}
-/// Flattened: X[0], X[1], R1[0], R1[1], R2[0], R2[1], b, c, C0[0], C0[1], Cmsg, ek[0], ek[1]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BMuSig2PublicInputs {
 
@@ -56,7 +48,6 @@ pub struct BMuSig2PublicInputs {
     pub r2: ([u8; 32], [u8; 32]),
     pub b: [u8; 32],
     pub c: [u8; 32],
-    /// ElGamal C₀ = g^ρ (x, y coordinates) - NOTE: C0 before Cmsg!
     pub c0: ([u8; 32], [u8; 32]),
     pub c_msg: [u8; 32],
     pub ek: ([u8; 32], [u8; 32]),
@@ -150,7 +141,7 @@ fn compute_witness(
         bytes_to_decimal(&public_inputs.ek.1),
     ]);
     
-    // Private inputs: rho, witness[8]
+    // Private inputs: rho, witness[]
     input.add_signal("rho", &bytes_to_decimal(&witness_data.rho));
     let witness_strs: Vec<String> = witness_data.witness_data.iter()
         .map(|w| bytes_to_decimal(w))
@@ -161,9 +152,6 @@ fn compute_witness(
     let full_witness = witness::calculate_witness(&wasm_path, &input)
         .map_err(|e| format!("WASM witness calculation failed: {}", e))?;
     
-    // The witness from WASM includes public inputs at the start
-    // We need to extract just the variables (skip public inputs)
-    // Spartan expects: vars assignment (without public inputs)
     if full_witness.len() > NUM_PUBLIC_INPUTS + 1 {
         Ok(full_witness[NUM_PUBLIC_INPUTS + 1..].to_vec())
     } else {
@@ -171,7 +159,6 @@ fn compute_witness(
     }
 }
 
-/// Generate a BMuSig2 NIZK proof
 pub fn prove(
     workspace_root: &str,
     public_inputs: &BMuSig2PublicInputs,

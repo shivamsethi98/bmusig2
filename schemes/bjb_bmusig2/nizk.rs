@@ -49,23 +49,14 @@ pub enum NizkError {
 /// Detailed timing metrics from proof generation
 #[derive(Clone, Debug)]
 pub struct ProveMetrics {
-    /// Time to load circuit config (wasm + r1cs)
     pub circuit_load_time: Duration,
-    /// Time to build inputs (push all inputs to builder)
     pub input_build_time: Duration,
-    /// Time to generate proving/verifying keys
     pub key_gen_time: Duration,
-    /// Time to build circuit with witness
     pub witness_gen_time: Duration,
-    /// Time to check constraint satisfaction
     pub constraint_check_time: Duration,
-    /// Time for ONLY the Groth16::prove() call
     pub groth16_prove_time: Duration,
-    /// Time for post-proof verification
     pub verify_time: Duration,
-    /// Number of R1CS constraints in the circuit
     pub num_constraints: usize,
-    /// Number of public inputs
     pub num_public_inputs: usize,
 }
 
@@ -104,7 +95,7 @@ pub struct BJBPublicInputs {
     pub x: BJBPoint,       // Aggregated public key
     pub r1: BJBPoint,      // First aggregate nonce
     pub r2: BJBPoint,      // Second aggregate nonce
-    pub r: BJBPoint,       // Aggregated nonce R = R1 + b*R2 (host-supplied)
+    pub r: BJBPoint,       // Aggregated nonce R = R1 + b*R2
     pub b: Fr,             // Nonce coefficient
     pub c: Fr,             // Blinded challenge
     pub cmsg: Fr,          // Encrypted message
@@ -113,8 +104,6 @@ pub struct BJBPublicInputs {
 }
 
 impl BJBPublicInputs {
-    /// Convert to flat vector for circuit verification
-    /// Order must match circuit's public signal declaration order
     pub fn to_vec(&self) -> Vec<Fr> {
         vec![
             self.x.x, self.x.y,
@@ -130,12 +119,11 @@ impl BJBPublicInputs {
     }
 }
 
-/// Private witness for the BJB_BMuSig2 circuit
 #[derive(Clone, Debug)]
 pub struct BJBWitness {
-    pub rho: Fr,           // Encryption randomness
-    pub witness: Vec<Fr>,  // Transaction data (n=8 elements)
-    pub k_hint: Fr,        // Quotient for c = (hash + beta) mod q verification
+    pub rho: Fr,           
+    pub witness: Vec<Fr>,  
+    pub k_hint: Fr,        
 }
 
 /// Groth16 proof wrapper
@@ -161,21 +149,17 @@ impl BJBProof {
     }
 }
 
-/// Initialize the circuit by loading .r1cs/.wasm and generating keys
-/// Must be called before prove() or verify()
 pub fn init_circuit(base_path: &Path) -> Result<(), NizkError> {
     let wasm_path = base_path.join(CIRCUIT_WASM);
     let r1cs_path = base_path.join(CIRCUIT_R1CS);
 
-    // Load circuit configuration
+    
     let cfg = CircomConfig::<Fr>::new(&wasm_path, &r1cs_path)
         .map_err(|e| NizkError::ProofGeneration(format!("Failed to load circuit: {}", e)))?;
     
-    // Create builder for setup (empty circuit)
     let builder = CircomBuilder::new(cfg);
     let circom = builder.setup();
 
-    // Generate proving and verifying keys
     let mut rng = thread_rng();
     let params = GrothBn::generate_random_parameters_with_reduction(circom, &mut rng)
         .map_err(|e| NizkError::ProofGeneration(format!("Key generation failed: {}", e)))?;
@@ -194,8 +178,6 @@ pub fn is_initialized() -> bool {
     PROVING_KEY.get().is_some()
 }
 
-/// Generate a Groth16 proof with detailed timing metrics
-/// Returns the proof, circuit public inputs, and timing metrics
 pub fn prove(
     base_path: &Path,
     public_inputs: &BJBPublicInputs,
@@ -299,7 +281,7 @@ pub fn prove(
     let circuit_pub_inputs = circom.get_public_inputs()
         .ok_or_else(|| NizkError::ProofGeneration("No public inputs".into()))?;
 
-    // ===== Groth16 Prove (ONLY this call) =====
+    // ===== Groth16 Prove =====
     let groth16_prove_start = Instant::now();
     let proof = GrothBn::prove(&params, circom, &mut rng)
         .map_err(|e| NizkError::ProofGeneration(format!("Proof generation failed: {}", e)))?;
@@ -341,7 +323,6 @@ pub fn prove(
 }
 
 /// Verify a Groth16 proof using circuit-extracted public inputs
-/// Returns both the verification result and timing metrics
 pub fn verify(
     circuit_inputs: &[Fr],
     proof: &BJBProof,
@@ -360,7 +341,6 @@ pub fn verify(
     let valid = if let Some(verify_result) = result {
         verify_result.map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?
     } else {
-        // Fall back to global VERIFYING_KEY
         let pvk = VERIFYING_KEY.get().ok_or(NizkError::NotInitialized)?;
 
         // Use Groth16<Bn254> without CircomReduction for verification
@@ -410,7 +390,7 @@ mod tests {
         let mut rng = ark_std::test_rng();
         
         // Create dummy inputs for testing
-        // Note: These won't satisfy the circuit constraints, but tests the API
+        // tests the API
         let public_inputs = BJBPublicInputs {
             x: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
             r1: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
@@ -431,8 +411,6 @@ mod tests {
         
         println!("Generating proof...");
         let start = Instant::now();
-        // This will fail with random inputs (constraints not satisfied)
-        // but shows the API works
         let result = prove(base_path, &public_inputs, &witness);
         println!("Proof attempt completed in {:?}", start.elapsed());
         

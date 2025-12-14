@@ -143,8 +143,7 @@ pub fn hash(input: &[Fr; 2]) -> Fr {
     poseidon.hash(input)
 }
 
-/// Hash returning full state (like circom's PoseidonEx)
-/// Returns [state[0], state[1], state[2]] after hashing
+
 pub fn hash_full_state(input: &[Fr; 2]) -> [Fr; 3] {
     let constants = PoseidonConstants::new(
         ROUND_CONSTANTS.to_vec(),

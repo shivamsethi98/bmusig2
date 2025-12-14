@@ -1,17 +1,3 @@
-//! BMuSig2 Protocol Implementation
-//! 
-//! This implements the BlindProtocolSigner and BlindProtocolUser traits
-//! for the BMuSig2 scheme (2-round, 4-move blind multi-signature).
-//!
-//! Protocol Flow (from Figure 4 of BMuSig2 paper):
-//! 1. User -> Signers: Init (with commitment C = Enc(m, α, β))
-//! 2. Signers -> User: Round1 (nonces R1_i, R2_i)
-//! 3. User -> Signers: Round1 (blinded challenge c, nonce coef b, proof π, public inputs θ)
-//! 4. Signers -> User: Round2 (partial signatures s_i) -- ONLY IF π verifies!
-//! 5. User: Finalize (unblind to get final signature)
-//!
-//! CRITICAL: Signers MUST verify NIZK proof π before returning partial signatures.
-//!           This is Sign₂ in the paper: "if NArg.Ver(crs, θ, π) = 0: return ⊥"
 
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
 use crate::nizk::{self, BMuSig2Proof, BMuSig2PublicInputs, BMuSig2Witness, ark_point_to_bytes};
@@ -28,11 +14,8 @@ use rand::rngs::OsRng;
 use poseidon::poseidon_k256::{hash as poseidon_hash, FieldElement as SecqFieldElement};
 use ff::PrimeField as FfPrimeField;
 
-// ============================================================================
-// BMuSig2 Signer
-// ============================================================================
 
-/// Per-session state for a BMuSig2 signer
+
 #[derive(Clone)]
 #[allow(non_snake_case)]
 pub struct BMuSig2SignerSession {
@@ -46,10 +29,9 @@ pub struct BMuSig2SignerSession {
 pub struct BMuSig2Signer {
     pub secret_key: Fr,
     pub public_key: Affine,
-    pub key_agg_coef: Fr,  // a_i = H_agg(L, X_i) - set during setup
-    pub commitment: Option<Projective>, // C stored from Init
+    pub key_agg_coef: Fr,  
+    pub commitment: Option<Projective>, 
     session: Option<BMuSig2SignerSession>,
-    /// Time spent in NIZK proof verification (set during Round 1 handling)
     last_proof_ver_time: Option<std::time::Duration>,
 }
 
@@ -210,7 +192,7 @@ impl BlindProtocolSigner for BMuSig2Signer {
 /// Internal state for the BMuSig2 user across rounds
 struct BMuSig2UserState {
     message: Vec<u8>,
-    witness_data: [[u8; 32]; 1],  // Transaction data for circuit
+    witness_data: [[u8; 32]; 1], 
     alpha: Fr,              // Blinding factor for signature
     beta: Fr,               // Blinding factor for challenge
     rho: Fr,                // Encryption randomness (for NIZK witness)
@@ -229,14 +211,13 @@ struct BMuSig2UserState {
     s_final: Fr,            // Final unblinded signature scalar
 }
 
-/// BMuSig2 User that drives the protocol
+
 pub struct BMuSig2User {
     signer_pubkeys: Vec<Affine>,
     message: Vec<u8>,
     workspace_root: String,
     state: Option<BMuSig2UserState>,
     round: u8,
-    /// Time spent in NIZK proof generation (set during Round 1 processing)
     last_proof_gen_time: Option<std::time::Duration>,
 }
 
@@ -292,8 +273,6 @@ impl BlindProtocolUser for BMuSig2User {
                 let rho = Fr::rand(&mut rng);
                 let agg_pubkey = self.compute_agg_pubkey();
                 
-                // Compute encryption components:
-                // C0 = g^ρ (part of ElGamal ciphertext)
                 let c0 = g * rho;
                 
                 // For now, use a deterministic encryption key
@@ -304,8 +283,6 @@ impl BlindProtocolUser for BMuSig2User {
                 let ek_rho = (ek * rho).into_affine();
                 
                 // Derive alpha, beta from Poseidon(ek_rho)
-                // This MUST match what the circuit computes!
-                // Circuit: alpha = pEx.out[0], beta = pEx.out[2]
                 let (ek_rho_x_bytes, ek_rho_y_bytes) = ark_point_to_bytes(&ek_rho);
                 let ek_rho_x = bytes_to_secq_fe(&ek_rho_x_bytes);
                 let ek_rho_y = bytes_to_secq_fe(&ek_rho_y_bytes);
@@ -476,13 +453,7 @@ impl BlindProtocolUser for BMuSig2User {
     }
 }
 
-// ============================================================================
-// Signature Verification
-// ============================================================================
 
-/// Verify a Schnorr signature (R', s') on aggregated public key X_agg
-/// Checks: s' * G == R' + c' * X_agg
-/// where c' = H(R'.x || X_agg.x || msg_hash) using circuit-compatible hash
 pub fn verify_schnorr_signature(
     r_prime: &Projective,
     s_prime: &Fr,
@@ -501,11 +472,7 @@ pub fn verify_schnorr_signature(
     lhs == rhs
 }
 
-// ============================================================================
-// Hash Functions (Domain-Separated)
-// ============================================================================
 
-/// Compute key aggregation coefficient: a_i = H_agg(L, X_i)
 fn compute_key_agg_coef(all_keys: &[Affine], key_i: &Affine) -> Fr {
     let mut hasher = Sha256::new();
     hasher.update(b"BMuSig2/KeyAgg");
@@ -523,16 +490,7 @@ fn compute_key_agg_coef(all_keys: &[Affine], key_i: &Affine) -> Fr {
     Fr::from_be_bytes_mod_order(&result)
 }
 
-/// Poseidon sponge for 7 inputs (matching circuit's PoseidonSponge7)
-/// 
-/// Chains 6 Poseidon(2) calls:
-///   h1 = Poseidon(in[0], in[1])
-///   h2 = Poseidon(h1, in[2])
-///   h3 = Poseidon(h2, in[3])
-///   h4 = Poseidon(h3, in[4])
-///   h5 = Poseidon(h4, in[5])
-///   h6 = Poseidon(h5, in[6])
-///   out = h6
+
 fn poseidon_sponge_7(inputs: &[SecqFieldElement; 7]) -> SecqFieldElement {
     let h1 = poseidon_hash(&[inputs[0], inputs[1]]);
     let h2 = poseidon_hash(&[h1, inputs[2]]);
@@ -543,9 +501,7 @@ fn poseidon_sponge_7(inputs: &[SecqFieldElement; 7]) -> SecqFieldElement {
     h6
 }
 
-/// Compute Poseidon hash with 2 inputs and 3 outputs (PoseidonEx semantics)
-/// Returns (out[0], out[1], out[2]) = (alpha, hash, msg_blind)
-/// Uses the library's hash_full_state function
+
 fn compute_poseidon_blinding(x: SecqFieldElement, y: SecqFieldElement) -> (SecqFieldElement, SecqFieldElement, SecqFieldElement) {
     use poseidon::poseidon_k256::hash_full_state;
     let state = hash_full_state(&[x, y]);
@@ -563,7 +519,7 @@ fn compute_nonce_coef(
     x_agg: &Projective, 
     r1_agg: &Projective, 
     r2_agg: &Projective, 
-    msg_hash: &[u8; 32]  // This should be SHA256(witness), not raw message
+    msg_hash: &[u8; 32]  // This should be SHA256(witness)
 ) -> Fr {
     use ark_ff::PrimeField;
     use ark_ec::AffineRepr;
@@ -606,15 +562,6 @@ fn coord_to_le_bytes(fe: &ark_secp256k1::Fq) -> [u8; 32] {
 
 /// Compute Schnorr challenge matching circuit: c' = SHA256(R'.x || X.x || msg)
 /// 
-/// The circuit does:
-/// 1. Num2Bits(R'.x) - converts to 256 bits, LSB first
-/// 2. Num2Bits(X.x) - converts to 256 bits, LSB first  
-/// 3. Num2Bits(msg) - msg is SHA256(witness) as field element
-/// 4. SHA256 over all 768 bits
-/// 5. Bits2Num on output
-///
-/// Num2Bits outputs bit[i] = (n >> i) & 1, so bit[0] = LSB
-/// These bits are fed to SHA256 where in[0] becomes MSB of byte[0]
 fn compute_challenge_circuit(r_prime: &Projective, x_agg: &Projective, msg_hash: &[u8; 32]) -> Fr {
     
     let r_prime_affine = r_prime.into_affine();
@@ -637,7 +584,6 @@ fn compute_challenge_circuit(r_prime: &Projective, x_agg: &Projective, msg_hash:
         let limb_bytes = limb.to_le_bytes();
         x_x_bytes[i*8..(i+1)*8].copy_from_slice(&limb_bytes);
     }
-    
     // msg_hash is already the SHA256 output interpreted as LE bytes (from compute_sha256_witness)
     // which matches how the circuit's Bits2Num interprets the msg
     
@@ -682,19 +628,6 @@ fn compute_challenge_circuit(r_prime: &Projective, x_agg: &Projective, msg_hash:
     hasher.update(&msg_sha);
     let result = hasher.finalize();
     
-    // Circuit converts SHA256 output back using Bits2Num
-    // SHA256 output bits go to Bits2Num which computes: out = Σ(in[j] * 2^j)
-    // SHA256 out[i] corresponds to bit i of the output
-    // We need to interpret this the same way
-    
-    // SHA256 in circomlib outputs: out[8*i + j] = bit (7-j) of byte[i]
-    // So out[0] = MSB of byte[0], out[7] = LSB of byte[0], etc.
-    // Bits2Num: result = Σ(out[j] * 2^j)
-    // This means out[0] (MSB of byte[0]) contributes 2^0
-    //           out[7] (LSB of byte[0]) contributes 2^7
-    // etc.
-    
-    // Convert result bytes to the circuit's interpretation
     fn sha256_output_to_num(hash: &[u8]) -> [u8; 32] {
         let mut le_bytes = [0u8; 32];
         for byte_idx in 0..32 {
@@ -704,8 +637,6 @@ fn compute_challenge_circuit(r_prime: &Projective, x_agg: &Projective, msg_hash:
                 let src_byte = global_bit / 8;
                 let src_bit = 7 - (global_bit % 8);
                 let bit = (hash[src_byte] >> src_bit) & 1;
-                // This bit contributes 2^global_bit to the result
-                // Store in LE format
                 let dst_byte = global_bit / 8;
                 let dst_bit = global_bit % 8;
                 le_bytes[dst_byte] |= bit << dst_bit;
@@ -719,10 +650,7 @@ fn compute_challenge_circuit(r_prime: &Projective, x_agg: &Projective, msg_hash:
 }
 
 
-/// Build public inputs for the NIZK proof
-/// 
-/// The circuit expects (per main component): X[2], R1[2], R2[2], b, c, C0[2], Cmsg, ek[2]
-/// Note: C0 comes before Cmsg in the flattened array
+
 fn build_public_inputs(state: &BMuSig2UserState, c_blinded: Fr) -> BMuSig2PublicInputs {
     use nizk::{ark_point_to_bytes, ark_fr_to_bytes};
     
@@ -767,16 +695,6 @@ fn build_public_inputs(state: &BMuSig2UserState, c_blinded: Fr) -> BMuSig2Public
     }
 }
 
-/// Compute SHA256 of witness data (matching circuit's computation)
-/// 
-/// The circuit does:
-/// 1. Each witness[i] is interpreted as a 256-bit field element
-/// 2. Num2Bits(256) converts to bits with LSB first (bit[j] = (value >> j) & 1)
-/// 3. All 2048 bits are fed to SHA256, packed with bit[0] as MSB of byte[0]
-/// 4. SHA256 output is converted back with Bits2Num
-/// 
-/// This function returns the 32-byte value that, when interpreted as a 
-/// little-endian field element, equals the circuit's msg output.
 pub fn compute_sha256_witness(witness: &[[u8; 32]; 1]) -> [u8; 32] {
     use num_bigint::BigUint;
     use num_traits::Zero;
@@ -809,13 +727,7 @@ pub fn compute_sha256_witness(witness: &[[u8; 32]; 1]) -> [u8; 32] {
     hasher.update(&sha_input);
     let hash_result = hasher.finalize();
     
-    // Step 4: Bits2Num on hash output
-    // SHA256 output is big-endian (standard)
-    // Bits2Num: out = sum(in[j] * 2^j) where in[j] is bit j of the hash
-    // in[0] = MSB of hash = hash[0] >> 7
-    // This effectively reverses the bit order compared to standard interpretation
-    
-    // Extract hash bits (big-endian order from hash bytes)
+
     let mut hash_bits: Vec<u8> = Vec::with_capacity(256);
     for byte in hash_result.iter() {
         for i in (0..8).rev() { // MSB first
@@ -823,8 +735,6 @@ pub fn compute_sha256_witness(witness: &[[u8; 32]; 1]) -> [u8; 32] {
         }
     }
     
-    // Bits2Num: interpret bits as coefficients of 2^j
-    // This is the same as reversing all the bits and interpreting as LE
     let mut msg_int = BigUint::zero();
     for (j, &bit) in hash_bits.iter().enumerate() {
         if bit == 1 {

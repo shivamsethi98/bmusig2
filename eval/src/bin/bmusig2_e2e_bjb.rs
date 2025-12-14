@@ -142,7 +142,6 @@ async fn main() {
 
 
         // Signer verification - each signer verifies independently (part of issuance)
-        // This is correct protocol behavior: user sends proof to all signers, each verifies
         for signer in signers.iter_mut() {
             signer.set_key_agg_coeff(&public_keys);
             

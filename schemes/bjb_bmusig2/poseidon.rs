@@ -1,7 +1,3 @@
-//! Poseidon Hash with circomlib compatibility
-//!
-//! Uses light-poseidon for standard Poseidon (1-12 inputs).
-//! Uses our ported BN254 Poseidon for PoseidonEx (exposes full state).
 
 use ark_bn254::Fr;
 use light_poseidon::{Poseidon, PoseidonHasher as LightPoseidonHasher};

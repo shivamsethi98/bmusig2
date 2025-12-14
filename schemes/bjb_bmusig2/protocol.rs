@@ -1,14 +1,4 @@
-//! BJB_BMuSig2 Protocol Implementation
-//!
-//! Optimized for Baby Jubjub curve using arkworks:
-//! - Projective coordinates for computation (faster)
-//! - Affine only for final output/hashing
-//! - MSM via Pippenger's algorithm (automatic)
-//! - Parallel operations via rayon
-//!
-//! # Field Types
-//! 
-//! BJB has two field types that we must carefully distinguish:
+//! BJB has two field types
 //! 
 //! - `Fq` = `ark_bn254::Fr` = BN254 scalar field = BJB base field (point coordinates)
 //!   - Used in circuit arithmetic
@@ -18,10 +8,6 @@
 //! - `Fr` = `ark_ed_on_bn254::Fr` = BJB scalar field (251-bit subgroup order)
 //!   - Used for private keys, nonces
 //!   - Used in curve scalar multiplication
-//!
-//! Convention in this module:
-//! - `BN254Fr` = circuit/hash field
-//! - `BJBFr` = curve scalar field
 
 /// BN254 scalar field (254-bit) - used for circuit arithmetic, Poseidon, point coordinates
 pub type BN254Fr = ark_bn254::Fr;
@@ -57,11 +43,7 @@ pub fn bjb_to_bn254(f: &BJBFr) -> BN254Fr {
     BN254Fr::from_le_bytes_mod_order(&bytes)
 }
 
-/// Add two BN254 field elements and reduce modulo BJB scalar order
-/// This matches the circuit's add_mod_q computation exactly
-/// 
-/// The circuit does: (a + b) mod q_bjb where q_bjb = 2736030358979909402780800718157159386076813972158567259200215660948447373041
-/// We must compute the same thing in Rust
+
 pub fn add_mod_bjb_order(a: &BN254Fr, b: &BN254Fr) -> BN254Fr {
     use num_bigint::BigUint;
     
@@ -86,11 +68,6 @@ pub fn add_mod_bjb_order(a: &BN254Fr, b: &BN254Fr) -> BN254Fr {
     BN254Fr::from_le_bytes_mod_order(&result_bytes)
 }
 
-/// Compute k_hint for the circuit's verify_c_mod_q
-/// k_hint = (hash_out + beta) / q_bjb  (integer division)
-/// 
-/// This is needed because the circuit verifies: hash_out + beta = k*q + c
-/// where the computation can overflow the BN254 field
 pub fn compute_k_hint(hash_out: &BN254Fr, beta: &BN254Fr) -> BN254Fr {
     use num_bigint::BigUint;
     
@@ -115,21 +92,6 @@ pub fn compute_k_hint(hash_out: &BN254Fr, beta: &BN254Fr) -> BN254Fr {
     BN254Fr::from_le_bytes_mod_order(&k_bytes)
 }
 
-// ============================================================================
-// Curve Operations - Circomlib/Arkworks Isomorphism
-// ============================================================================
-//
-// CRITICAL: Circomlib and arkworks use ISOMORPHIC but differently parameterized curves!
-//
-// Circomlib Baby JubJub:  168700*x² + y² = 1 + 168696*x²y²  (a=168700, d=168696)
-// Arkworks ed_on_bn254:   x² + y² = 1 + d'*x²y²           (a=1, d'=168696/168700)
-//
-// The curves are isomorphic via: x_ark = sqrt(168700) * x_circ, y_ark = y_circ
-//
-// To use arkworks for scalar multiplication with circomlib circuit verification:
-// 1. Convert circomlib point to arkworks form
-// 2. Do scalar multiplication with arkworks (fast!)
-// 3. Convert result back to circomlib form for circuit
 
 use ark_ff::Field;
 use std::sync::OnceLock;
@@ -194,8 +156,7 @@ pub fn generator() -> EdwardsProjective {
     EdwardsProjective::from(EdwardsAffine::new_unchecked(gx_ark, gy_ark))
 }
 
-/// Scalar multiplication with BJB scalar, returning result in CIRCOMLIB form
-/// This is what you want for circuit verification!
+
 #[inline]
 pub fn scalar_mul(scalar: &BJBFr, point: &EdwardsProjective) -> EdwardsProjective {
     // Point is already in arkworks form, multiply, result is in arkworks form
@@ -234,30 +195,14 @@ pub fn to_ark_affine(p: &EdwardsProjective) -> EdwardsAffine {
     p.into_affine()
 }
 
-// ============================================================================
-// BJB MuSig2 Signer
-// ============================================================================
 
-// ============================================================================
-// Key Aggregation Coefficients (MuSig2 style)
-// ============================================================================
-
-/// Compute key aggregation coefficient a_i = H_agg(K, X_i)
-/// This prevents rogue-key attacks in the plain public-key model
-/// 
-/// Paper formula: a_i := H_agg(K, X_i) where K is the set of all public keys
-/// The hash includes all public keys to bind the coefficient to the signing set
 
 
 pub fn compute_key_agg_coeff(all_pks: &[EdwardsAffine], pk_i: &EdwardsAffine) -> BN254Fr {
     use crate::poseidon::PoseidonHasher;
     
-    // H_agg(K, X_i) = Poseidon(X_1.x, X_1.y, ..., X_n.x, X_n.y, X_i.x, X_i.y)
-    // For efficiency, we hash: Poseidon(hash_of_all_pks, X_i.x, X_i.y)
     let hasher = PoseidonHasher::new();
     
-    // First, hash all public keys together to get a commitment to K
-    // We use a chain: h0 = Poseidon(X_1.x, X_1.y), h1 = Poseidon(h0, X_2.x), etc.
     let mut k_hash = BN254Fr::from(0u64);
     for pk in all_pks {
         k_hash = hasher.hash3(&k_hash, &pk.x, &pk.y);
@@ -267,23 +212,20 @@ pub fn compute_key_agg_coeff(all_pks: &[EdwardsAffine], pk_i: &EdwardsAffine) ->
     hasher.hash3(&k_hash, &pk_i.x, &pk_i.y)
 }
 
-/// Compute all key aggregation coefficients for a set of public keys
-/// Returns coefficients in the same order as input public keys
+
 pub fn compute_all_key_agg_coeffs(all_pks: &[EdwardsAffine]) -> Vec<BN254Fr> {
     all_pks.iter()
         .map(|pk| compute_key_agg_coeff(all_pks, pk))
         .collect()
 }
 
-/// Aggregate public keys with MuSig2 coefficients: X = Σ a_i * X_i
-/// This is the correct aggregation that prevents rogue-key attacks
+
 pub fn aggregate_public_keys_musig2(pks: &[EdwardsAffine]) -> EdwardsAffine {
     let coeffs = compute_all_key_agg_coeffs(pks);
     
     let sum: EdwardsProjective = pks.iter()
         .zip(coeffs.iter())
         .map(|(pk, a_i)| {
-            // Convert pk to arkworks form, multiply by a_i
             let pk_ark = EdwardsProjective::from(circ_to_ark(pk));
             scalar_mul_bn254(a_i, &pk_ark)
         })
@@ -292,13 +234,8 @@ pub fn aggregate_public_keys_musig2(pks: &[EdwardsAffine]) -> EdwardsAffine {
     to_affine(&sum)
 }
 
-// ============================================================================
-// BJB MuSig2 Signer
-// ============================================================================
 
-/// Individual signer in the multi-signature scheme
 pub struct BJBMuSig2Signer {
-    /// Private signing key (BJB scalar)
     sk: BJBFr,
     /// Public key (cached)
     pk: EdwardsProjective,
@@ -363,7 +300,6 @@ impl BJBMuSig2Signer {
 
     /// Compute partial signature given b and c (as BN254 field elements from hash)
     /// Paper formula: s_i = r1_i + b * r2_i + c * a_i * x_i
-    /// Returns BJB scalar that will be aggregated
     pub fn partial_sign(&self, b: &BN254Fr, c: &BN254Fr) -> BJBFr {
         let r1 = self.r1.expect("Must generate nonces first");
         let r2 = self.r2.expect("Must generate nonces first");
@@ -380,13 +316,11 @@ impl BJBMuSig2Signer {
     }
 }
 
-// ============================================================================
-// BJB MuSig2 User
-// ============================================================================
+
 
 /// The party requesting blind signatures
 pub struct BJBMuSig2User {
-    /// Decryption key (BJB scalar) - kept for potential future use in message decryption
+    /// Decryption key (BJB scalar) - future use
     #[allow(dead_code)]
     dk: BJBFr,
     /// Encryption key (public)
@@ -400,7 +334,6 @@ pub struct BJBMuSig2User {
 }
 
 impl BJBMuSig2User {
-    /// Create new user with random encryption key
     pub fn new<R: Rng>(rng: &mut R) -> Self {
         let dk = BJBFr::rand(rng);
         let ek = scalar_mul(&dk, &generator());
@@ -419,17 +352,17 @@ impl BJBMuSig2User {
         to_affine(&self.ek)
     }
 
-    /// Get encryption randomness (for proof generation)
+    /// Get encryption randomness
     pub fn get_rho(&self) -> Option<BJBFr> {
         self.rho
     }
 
-    /// Get blinding factor alpha (for verification)
+    /// Get blinding factor alpha 
     pub fn get_alpha(&self) -> Option<BN254Fr> {
         self.alpha
     }
 
-    /// Get blinding factor beta (for verification)
+    /// Get blinding factor beta 
     pub fn get_beta(&self) -> Option<BN254Fr> {
         self.beta
     }
@@ -452,13 +385,9 @@ impl BJBMuSig2User {
         let s = scalar_mul(&rho, &self.ek);
         let s_affine = to_affine(&s);
         
-        // Derive blinding factors using PoseidonEx(2, 3)
-        // Note: s_affine.x and s_affine.y are in BJB's Fq = BN254's Fr
         let poseidon_ex = PoseidonEx::new();
         let state = poseidon_ex.hash_2_3(&s_affine.x, &s_affine.y);
         
-        // Circuit uses: alpha = out[0], beta = out[1], msg_blind = out[2]
-        // Matching reference circuits (A2, A3) which use out[1] for beta
         let alpha = state[0];
         let beta = state[1];      // out[1] for beta (like reference circuits)
         let msg_blind = state[2]; // out[2] for msg_blind
@@ -490,7 +419,6 @@ impl BJBMuSig2User {
 
     /// Compute blinded challenge c = H(R', X, msg) + beta
     /// Where R' = R + alpha*G + beta*X
-    /// Returns (c, k_hint) where k_hint = (hash + beta) / q for circuit verification
     pub fn compute_blinded_challenge_with_hint(
         &self,
         x: &EdwardsAffine,       // circomlib form
@@ -500,8 +428,6 @@ impl BJBMuSig2User {
         let alpha = self.alpha.expect("Must encrypt message first");
         let beta = self.beta.expect("Must encrypt message first");
         
-        // R' = R + alpha*G + beta*X
-        // Note: x, r are in circomlib form, must convert to arkworks for arithmetic
         let x_ark = circ_to_ark(x);
         let r_ark = circ_to_ark(r);
         
@@ -514,7 +440,7 @@ impl BJBMuSig2User {
         let r_prime_affine = to_affine(&r_prime);  // back to circomlib for hashing
         
         // c' = Poseidon(R'.x, X.x, msg)
-        // Use circomlib-form coordinates for hash (x is already circomlib)
+        // Use circomlib-form coordinates for hash
         let hasher = PoseidonHasher::new();
         let c_prime = hasher.hash3(&r_prime_affine.x, &x.x, msg);
         
@@ -523,7 +449,6 @@ impl BJBMuSig2User {
         
         // c = c' + beta mod q_bjb (NOT mod BN254!)
         // The circuit computes (c' + beta) mod q_bjb using BigInt arithmetic
-        // We must match this exactly
         let c = add_mod_bjb_order(&c_prime, &beta);
         
         (c, k_hint)
@@ -591,19 +516,14 @@ impl BJBMuSig2User {
     }
 }
 
-// ============================================================================
-// Aggregation Functions
-// ============================================================================
 
-/// Aggregate public keys with MuSig2 coefficients: X = Σ a_i * X_i
-/// This is the correct MuSig2-style aggregation that prevents rogue-key attacks
 /// Input: circomlib-form points, Output: circomlib-form point
 pub fn aggregate_public_keys(pks: &[EdwardsAffine]) -> EdwardsAffine {
     aggregate_public_keys_musig2(pks)
 }
 
 
-/// Aggregate nonces
+
 /// Input: circomlib-form points, Output: circomlib-form point
 pub fn aggregate_nonces(nonces: &[EdwardsAffine]) -> EdwardsAffine {
     // Convert to arkworks form, aggregate, convert back
@@ -613,7 +533,7 @@ pub fn aggregate_nonces(nonces: &[EdwardsAffine]) -> EdwardsAffine {
     to_affine(&sum)
 }
 
-/// Aggregate partial signatures (simple sum in BJB scalar field)
+/// Aggregate partial signatures
 pub fn aggregate_signatures(sigs: &[BJBFr]) -> BJBFr {
     sigs.iter().fold(BJBFr::zero(), |acc, s| acc + s)
 }
@@ -621,8 +541,8 @@ pub fn aggregate_signatures(sigs: &[BJBFr]) -> BJBFr {
 /// Verify a Schnorr signature (R, s) on message m with public key X
 /// Points x and r should be in CIRCOMLIB form (for Poseidon hashing compatibility)
 pub fn verify_signature(
-    x: &EdwardsAffine,      // circomlib form
-    r: &EdwardsAffine,      // circomlib form
+    x: &EdwardsAffine,      
+    r: &EdwardsAffine,      
     s: &BJBFr,
     msg: &BN254Fr,
 ) -> bool {

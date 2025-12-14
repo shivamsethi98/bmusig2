@@ -1,32 +1,3 @@
-//! BM_SB (Snowblind-based Blind Multi-Signature) Protocol Implementation
-//!
-//! This implements the BlindProtocolSigner and BlindProtocolUser traits
-//! for the BM_SB scheme from the CCS'24 paper "Blind Multisignatures for 
-//! Anonymous Tokens with Decentralized Issuance".
-//!
-//! Key difference from BMuSig2:
-//! - NO key aggregation (each signer's key verified separately)
-//! - Verification is O(n) where n = number of signers
-//! - Uses Snowblind's polynomial blinding (y³ terms)
-//! - 5-move protocol (vs 4-move for BMuSig2)
-//! - Final signature is (R, ȳ, z̄) with 3 components
-//!
-//! Protocol Flow (from paper Figure 2):
-//! 1. Signers -> User: Round1 (commitments A_i, B_i, com_i)
-//! 2. User -> Signers: Round1 (blinded challenges c_i, all B_j, com_j)
-//! 3. Signers -> User: Round2 (openings b_i, y_i)
-//! 4. User -> Signers: Round2 (all {b_j, y_j})
-//! 5. Signers -> User: Round3 (partial signatures z_i)
-//! 6. User: Finalize (aggregate and unblind)
-//!
-//! Key formulas from paper:
-//! - c'_i = H_sig(K, pk_i, R, m)
-//! - c_i = c'_i · α^{-3} + β_i  (per-signer blinded challenge)
-//! - y = Σ y_j  (aggregate y BEFORE cubing)
-//! - z_i = a_i + (c_i + y³) · sk_i
-//! - Final: z̄ = r + α³·z + α·b, ȳ = α·y
-//! - Verify: g^z̄ · h^ȳ = R · Π pk_i^{c'_i + ȳ³}
-
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
 use ark_secp256k1::{Fr, Projective, Affine, Fq};
 use ark_ff::{PrimeField, UniformRand, Field, BigInteger};
@@ -502,31 +473,8 @@ impl BlindProtocolUser for BMSBUser {
     }
 }
 
-// ============================================================================
-// Hash Functions
-// ============================================================================
-
-/// Compute BM_SB challenge: c = H_sig(pks, R', m)
-/// Note: Currently unused, but kept for potential single-signer variant
-#[allow(dead_code)]
-fn compute_bmsb_challenge(pubkeys: &[Affine], r_bar: &Projective, msg: &[u8]) -> Fr {
-    let mut hasher = Sha256::new();
-    hasher.update(b"BM_SB/Challenge");
-    
-    // Hash all public keys
-    for pk in pubkeys {
-        hasher.update(&ark_to_bytes(pk));
-    }
-    
-    hasher.update(&ark_to_bytes(&r_bar.into_affine()));
-    hasher.update(msg);
-
-    let result = hasher.finalize();
-    Fr::from_be_bytes_mod_order(&result)
-}
 
 /// Compute the domain separator: SHA256("DOMAIN_BM_SB")
-/// This matches Python's: self.domain = self.hash(b"DOMAIN_BM_SB")
 fn get_domain_separator() -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"DOMAIN_BM_SB");
@@ -534,9 +482,6 @@ fn get_domain_separator() -> [u8; 32] {
 }
 
 /// Compute per-signer BM_SB challenge: c̄_i = H_sig(pks, pk_i, m, R̄)
-/// Matches Python: H_sig(pks, pk, m, R_bar) = _H_FQ(pks, pk, m, R_bar)
-///                                         = fq(_H(domain, pks, pk, m, R_bar))
-/// where domain = SHA256("DOMAIN_BM_SB")
 fn compute_bmsb_challenge_per_signer(
     all_pubkeys: &[Affine],
     pk_i: &Affine,
@@ -546,8 +491,6 @@ fn compute_bmsb_challenge_per_signer(
     let domain = get_domain_separator();
     let r_bar_affine = r_bar.into_affine();
     
-    // Matches Python: serialize(domain, pks, pk_i, m, R_bar)
-    // Python serializes EC points as (x, y) coordinates, each as 32-byte big-endian
     let mut hasher = Sha256::new();
     
     // Domain separator (32 bytes - the hash of "DOMAIN_BM_SB")
@@ -567,7 +510,7 @@ fn compute_bmsb_challenge_per_signer(
     hasher.update(&pk_i_x);
     hasher.update(&pk_i_y);
     
-    // Message (Python: m is a field element, serialized as 32-byte big-endian)
+
     hasher.update(msg);
     
     // R̄ coordinates
@@ -578,7 +521,7 @@ fn compute_bmsb_challenge_per_signer(
     
     let result: [u8; 32] = hasher.finalize().into();
     
-    // Python: int.from_bytes(hash, 'big') then mod q
+
     Fr::from_be_bytes_mod_order(&result)
 }
 

@@ -4,14 +4,7 @@ use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
 use num_bigint::BigUint;
 use num_traits::Num;
 
-// ============================================================================
-// Circuit Generator Point
-// ============================================================================
-// 
-// CRITICAL: The circuit uses a specific generator point that differs from
-// the standard secp256k1 generator. We MUST use this same point for all
-// operations that the circuit will verify (C0 = G*rho, ek = G*sk, etc.)
-//
+
 // Circuit G coordinates (from bmusig2.circom):
 const CIRCUIT_GX: &str = "65485170049033141755572552932091555440395722142984193594072873483228125624049";
 const CIRCUIT_GY: &str = "73163377763031141032501259779738441094247887834941211187427503803434828368457";

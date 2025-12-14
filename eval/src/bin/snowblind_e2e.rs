@@ -3,7 +3,7 @@
 //! Verification equation: g^z̄ · h^ȳ = R̄ · Π(pk_i^{c̄_i + ȳ³})
 //!
 //! Uses ecrecover precompile for EC scalar multiplication verification.
-//! Complexity: O(n) for n signers (no key aggregation)
+//! Complexity: O(n) for n signers
 
 use ethers::prelude::*;
 use ethers::providers::{Provider, Http};

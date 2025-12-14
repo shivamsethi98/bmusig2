@@ -15,8 +15,6 @@ pub use nizk::{
     ark_point_to_bytes, ark_fr_to_bytes,
 };
 
-// Re-export ark types to avoid version conflicts
-// (bmusig_spartan uses ark 0.4.x, eval may use different versions)
 pub mod ark_types {
     pub use ark_secp256k1::{Affine, Fr, Projective, Fq, Config};
     pub use ark_serialize::{CanonicalSerialize, CanonicalDeserialize};
