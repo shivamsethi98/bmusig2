@@ -1,5 +1,4 @@
 // BJB_BMuSig2: Blind Multi-Signature NIZK Circuit for Baby Jubjub
-// Based on (A2)/circ.circom with MuSig2 nonce aggregation
 
 pragma circom 2.1.6;
 
@@ -45,9 +44,8 @@ template PoseidonSponge7() {
     out <== h6.out;
 }
 
-// ============================================================================
-// BigInt Helper Templates (copied from A2/circ.circom)
-// ============================================================================
+
+
 
 template SplitIntoChunks(bits,chuncks) {
     signal input in;
@@ -125,8 +123,7 @@ template verify_c_mod_q() {
     component c_range = Num2Bits(252);
     c_range.in <== q_minus_1_minus_c;
     
-    // Verify hash_out + beta - c - k*q = 0 (in field arithmetic)
-    // This works because if the integer equation holds, the field equation also holds
+    // Verify hash_out + beta - c - k*q = 0
     signal kq;
     kq <== k_hint * q;
     
@@ -344,7 +341,7 @@ template BJB_BMuSig2(n) {
     signal input X[2];          // Aggregated public key
     signal input R1[2];         // First aggregate nonce
     signal input R2[2];         // Second aggregate nonce
-    signal input R[2];          // Aggregated nonce (provided externally)
+    signal input R[2];          // Aggregated nonce 
     signal input b;             // Nonce coefficient
     signal input c;             // Blinded challenge
     signal input Cmsg;          // Encrypted message

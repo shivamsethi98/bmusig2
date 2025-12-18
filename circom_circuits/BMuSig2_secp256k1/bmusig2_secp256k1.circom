@@ -1,5 +1,4 @@
 // BMuSig2: Blind Multi-Signature NIZK Circuit
-// Based on (B2)/circ_secq256k1.circom with MuSig2 nonce aggregation
 //
 // This circuit proves the BMuSig2 relation RBMuSig2:
 //   π = NIZK{(m, ρ, witness[n]):
@@ -11,7 +10,7 @@
 //
 // Key difference from single-signer blind Schnorr:
 //   - Public inputs include R1, R2, b (MuSig2 nonce structure)
-//   - Circuit verifies b = H_non(X, R1, R2, m) to prevent ROS attacks
+//   - Circuit verifies b = H_non(X, R1, R2, m)
 //   - R is computed inside circuit as R1 + b*R2
 //
 // Requires: https://github.com/personaelabs/spartan-ecdsa 
