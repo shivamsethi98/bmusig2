@@ -32,6 +32,9 @@ cd circom && cargo install --path circom
 git clone https://github.com/DanTehrani/circom-secq
 cd circom-secq && cargo build --release
 sudo cp target/release/circom /usr/local/bin/circom-secq
+
+
+design and inspiration adapted from [text](https://github.com/mottla/Blind-Schnorr-Signatures)
 ```
 
 ### Foundry (for Solidity contracts)
