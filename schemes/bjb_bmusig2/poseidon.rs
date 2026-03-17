@@ -81,7 +81,7 @@ impl Default for PoseidonEx {
 /// Circuit chains Poseidon(2) calls: h1 = P(in[0], in[1]), h2 = P(h1, in[2]), ...
 pub fn poseidon_sponge_7(inputs: &[Fr; 7]) -> Fr {
     let hasher = PoseidonHasher::new();
-    
+
     // Chain Poseidon(2) calls exactly like the circuit
     let h1 = hasher.hash2(&inputs[0], &inputs[1]);
     let h2 = hasher.hash2(&h1, &inputs[2]);
@@ -89,8 +89,21 @@ pub fn poseidon_sponge_7(inputs: &[Fr; 7]) -> Fr {
     let h4 = hasher.hash2(&h3, &inputs[4]);
     let h5 = hasher.hash2(&h4, &inputs[5]);
     let h6 = hasher.hash2(&h5, &inputs[6]);
-    
+
     h6
+}
+
+/// Generalized Poseidon sponge for N elements (N >= 2)
+/// Chains Poseidon(2) calls: h1 = P(in[0], in[1]), h2 = P(h1, in[2]), ...
+/// Used for 4-nonce variant (11 inputs) matching circuit's PoseidonSponge11
+pub fn poseidon_sponge_n(inputs: &[Fr]) -> Fr {
+    assert!(inputs.len() >= 2);
+    let hasher = PoseidonHasher::new();
+    let mut acc = hasher.hash2(&inputs[0], &inputs[1]);
+    for inp in &inputs[2..] {
+        acc = hasher.hash2(&acc, inp);
+    }
+    acc
 }
 
 #[cfg(test)]

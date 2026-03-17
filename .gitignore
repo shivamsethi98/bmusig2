@@ -15,7 +15,7 @@ Thumbs.db
 
 # PDF files (large documents)
 *.pdf
-
+CLAUDE.md
 # Node.js
 node_modules/
 package-lock.json
@@ -28,6 +28,7 @@ package-lock.json
 *.r1cs
 *.sym
 *.wasm
+.cargo
 
 # Foundry - install with `forge install`
 /contracts/lib/

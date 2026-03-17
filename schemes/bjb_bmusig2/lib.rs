@@ -6,10 +6,11 @@ pub mod protocol;
 
 // Re-export main types for convenience
 pub use nizk::{
-    init_circuit, is_initialized, prove, verify,
+    init_circuit, init_circuit_with_nonce_count, is_initialized, is_initialized_for,
+    prove, verify, verify_with_nonce_count,
     BJBProof, BJBPublicInputs, BJBWitness, BJBPoint,
 };
-pub use poseidon::{PoseidonHasher, PoseidonEx, poseidon_sponge_7};
+pub use poseidon::{PoseidonHasher, PoseidonEx, poseidon_sponge_7, poseidon_sponge_n};
 pub use protocol::{
     generator, scalar_mul, point_add, to_affine,
     aggregate_public_keys, aggregate_public_keys_musig2, aggregate_nonces, aggregate_signatures,
@@ -17,5 +18,3 @@ pub use protocol::{
     verify_signature, compute_k_hint,
     BJBMuSig2Signer, BJBMuSig2User,
 };
-
-
