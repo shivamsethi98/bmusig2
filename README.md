@@ -114,7 +114,24 @@ cd ..
 
 ## Running Benchmarks
 
+Benchmark note: the earlier reported timing numbers in this project were collected from unoptimized Rust binaries using Cargo's default debug profile, i.e. `cargo run` without `--release`. This matters a lot for Spartan in particular: `--release` enables LLVM optimizations and can reduce proof generation time by roughly an order of magnitude versus debug mode. For consistency with previously reported results, use debug mode for all schemes when reproducing those numbers; use `--release` only when measuring optimized implementation performance.
+
 ### End-to-End Tests
+
+Paper-consistent / unoptimized timings (debug profile):
+
+```bash
+# Snowblind (BM_SB) - n signers, t trials
+cargo run --bin e2e_snowblind -- <signers> <trials>
+
+# BMuSig2 Spartan - n signers, t trials, optional nonce count (2 or 4, default 2)
+cargo run --bin e2e_spartan -- <signers> <trials> [nonces]
+
+# BMuSig2 BJB (Groth16) - n signers, t trials, optional nonce count (2 or 4, default 2)
+cargo run --bin e2e_bjb -- <signers> <trials> [nonces]
+```
+
+Optimized timings (release profile):
 
 ```bash
 # Snowblind (BM_SB) - n signers, t trials
@@ -128,6 +145,21 @@ cargo run --bin e2e_bjb --release -- <signers> <trials> [nonces]
 ```
 
 ### Example
+
+Debug-profile examples matching the earlier reported timing methodology:
+
+```bash
+# 10 signers, 3 trials (2-nonce default)
+cargo run --bin e2e_snowblind -- 10 3
+cargo run --bin e2e_spartan -- 10 3
+cargo run --bin e2e_bjb -- 10 3
+
+# 3 signers, 1 trial, 4-nonce variant
+cargo run --bin e2e_spartan -- 3 1 4
+cargo run --bin e2e_bjb -- 3 1 4
+```
+
+Optimized examples:
 
 ```bash
 # 10 signers, 3 trials (2-nonce default)
