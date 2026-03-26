@@ -7,15 +7,23 @@ use serde::{Serialize, Deserialize};
 
 use crate::witness::{self, CircuitInput};
 
-static CIRCUIT_INSTANCE: OnceLock<Instance> = OnceLock::new();
-static NIZK_GENS: OnceLock<NIZKGens> = OnceLock::new();
+// 2-nonce circuit
+static CIRCUIT_2: OnceLock<Instance> = OnceLock::new();
+static GENS_2: OnceLock<NIZKGens> = OnceLock::new();
 
-const R1CS_PATH: &str = "circom_circuits/BMuSig2_secp256k1/build/bmusig2_secp256k1.r1cs";
-const WASM_PATH: &str = "circom_circuits/BMuSig2_secp256k1/build/bmusig2_secp256k1_js/bmusig2_secp256k1.wasm";
+// 4-nonce circuit
+static CIRCUIT_4: OnceLock<Instance> = OnceLock::new();
+static GENS_4: OnceLock<NIZKGens> = OnceLock::new();
 
-/// Number of public inputs in bmusig2 circuit (from main component):
-/// X[2] + R1[2] + R2[2] + b + c + C0[2] + Cmsg + ek[2] = 2+2+2+1+1+2+1+2 = 13 inputs
-const NUM_PUBLIC_INPUTS: usize = 13;
+const R1CS_2: &str = "circom_circuits/BMuSig2_secp256k1/build/bmusig2_secp256k1.r1cs";
+const WASM_2: &str = "circom_circuits/BMuSig2_secp256k1/build/bmusig2_secp256k1_js/bmusig2_secp256k1.wasm";
+const R1CS_4: &str = "circom_circuits/BMuSig2_secp256k1/build_4nonce/bmusig2_secp256k1_4nonce.r1cs";
+const WASM_4: &str = "circom_circuits/BMuSig2_secp256k1/build_4nonce/bmusig2_secp256k1_4nonce_js/bmusig2_secp256k1_4nonce.wasm";
+
+/// 2-nonce: X[2] + R1[2] + R2[2] + b + c + Cmsg + C0[2] + ek[2] = 13
+const NUM_PUB_2: usize = 13;
+/// 4-nonce: X[2] + R1[2] + R2[2] + R3[2] + R4[2] + b + c + Cmsg + C0[2] + ek[2] = 17
+const NUM_PUB_4: usize = 17;
 
 /// Serializable NIZK proof
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,7 +35,7 @@ impl BMuSig2Proof {
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         Self { proof_bytes: bytes }
     }
-    
+
     pub fn size(&self) -> usize {
         self.proof_bytes.len()
     }
@@ -42,10 +50,8 @@ pub struct BMuSig2Witness {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BMuSig2PublicInputs {
-
     pub x_agg: ([u8; 32], [u8; 32]),
-    pub r1: ([u8; 32], [u8; 32]),
-    pub r2: ([u8; 32], [u8; 32]),
+    pub nonce_aggs: Vec<([u8; 32], [u8; 32])>,  // 2 or 4 entries
     pub b: [u8; 32],
     pub c: [u8; 32],
     pub c0: ([u8; 32], [u8; 32]),
@@ -53,39 +59,83 @@ pub struct BMuSig2PublicInputs {
     pub ek: ([u8; 32], [u8; 32]),
 }
 
+fn num_pub(nonce_count: usize) -> usize {
+    match nonce_count {
+        2 => NUM_PUB_2,
+        4 => NUM_PUB_4,
+        _ => panic!("nonce_count must be 2 or 4"),
+    }
+}
+
+fn get_circuit(nonce_count: usize) -> (&'static OnceLock<Instance>, &'static OnceLock<NIZKGens>) {
+    match nonce_count {
+        2 => (&CIRCUIT_2, &GENS_2),
+        4 => (&CIRCUIT_4, &GENS_4),
+        _ => panic!("nonce_count must be 2 or 4"),
+    }
+}
+
+fn get_paths(nonce_count: usize) -> (&'static str, &'static str) {
+    match nonce_count {
+        2 => (R1CS_2, WASM_2),
+        4 => (R1CS_4, WASM_4),
+        _ => panic!("nonce_count must be 2 or 4"),
+    }
+}
+
+/// Initialize circuit for the given nonce count (2 or 4).
+/// For backward compatibility, defaults to 2-nonce if called without nonce_count.
 pub fn init_circuit(workspace_root: &str) -> Result<(), String> {
-    let r1cs_path = PathBuf::from(workspace_root).join(R1CS_PATH);
-    
+    init_circuit_with_nonce_count(workspace_root, 2)
+}
+
+pub fn init_circuit_with_nonce_count(workspace_root: &str, nonce_count: usize) -> Result<(), String> {
+    let (r1cs_rel, _) = get_paths(nonce_count);
+    let (circuit_lock, gens_lock) = get_circuit(nonce_count);
+    let num_public = num_pub(nonce_count);
+
+    let r1cs_path = PathBuf::from(workspace_root).join(r1cs_rel);
+
     if !r1cs_path.exists() {
         return Err(format!(
             "Circuit R1CS file not found at {:?}. Run circom-secq to compile the circuit first.",
             r1cs_path
         ));
     }
-    
-    let inst = load_as_spartan_inst(r1cs_path, NUM_PUBLIC_INPUTS);
-    
+
+    // Already initialized?
+    if circuit_lock.get().is_some() {
+        return Ok(());
+    }
+
+    let inst = load_as_spartan_inst(r1cs_path, num_public);
+
     let num_cons = inst.inst.get_num_cons();
     let num_vars = inst.inst.get_num_vars();
     let num_inputs = inst.inst.get_num_inputs();
-    
-    println!("   Loaded R1CS: {} constraints, {} vars, {} inputs", 
-             num_cons, num_vars, num_inputs);
-    
+
+    println!("   Loaded {}-nonce R1CS: {} constraints, {} vars, {} inputs",
+             nonce_count, num_cons, num_vars, num_inputs);
+
     let gens = NIZKGens::new(num_cons, num_vars, num_inputs);
-    
-    CIRCUIT_INSTANCE.set(inst).map_err(|_| "Circuit already initialized")?;
-    NIZK_GENS.set(gens).map_err(|_| "Generators already initialized")?;
-    
+
+    circuit_lock.set(inst).map_err(|_| "Circuit already initialized")?;
+    gens_lock.set(gens).map_err(|_| "Generators already initialized")?;
+
     Ok(())
 }
 
 pub fn is_initialized() -> bool {
-    CIRCUIT_INSTANCE.get().is_some()
+    CIRCUIT_2.get().is_some()
+}
+
+pub fn is_initialized_for(nonce_count: usize) -> bool {
+    let (circuit_lock, _) = get_circuit(nonce_count);
+    circuit_lock.get().is_some()
 }
 
 pub fn get_circuit_stats() -> Option<(usize, usize, usize)> {
-    CIRCUIT_INSTANCE.get().map(|inst| {
+    CIRCUIT_2.get().map(|inst| {
         (
             inst.inst.get_num_cons(),
             inst.inst.get_num_vars(),
@@ -100,35 +150,61 @@ fn bytes_to_decimal(bytes: &[u8; 32]) -> String {
     BigUint::from_bytes_le(bytes).to_string()
 }
 
+/// Build the ordered public input bytes for the circuit.
+/// 2-nonce order: X[0], X[1], R1[0], R1[1], R2[0], R2[1], b, c, Cmsg, C0[0], C0[1], ek[0], ek[1]
+/// 4-nonce order: X[0], X[1], R1[0], R1[1], R2[0], R2[1], R3[0], R3[1], R4[0], R4[1], b, c, Cmsg, C0[0], C0[1], ek[0], ek[1]
+fn build_pub_input_bytes(public_inputs: &BMuSig2PublicInputs) -> Vec<[u8; 32]> {
+    let mut bytes: Vec<[u8; 32]> = Vec::new();
+    bytes.push(public_inputs.x_agg.0);
+    bytes.push(public_inputs.x_agg.1);
+    for (rx, ry) in &public_inputs.nonce_aggs {
+        bytes.push(*rx);
+        bytes.push(*ry);
+    }
+    bytes.push(public_inputs.b);
+    bytes.push(public_inputs.c);
+    bytes.push(public_inputs.c_msg);    // Cmsg before C0 (matches circuit declaration order)
+    bytes.push(public_inputs.c0.0);
+    bytes.push(public_inputs.c0.1);
+    bytes.push(public_inputs.ek.0);
+    bytes.push(public_inputs.ek.1);
+    bytes
+}
+
 fn compute_witness(
     workspace_root: &str,
     public_inputs: &BMuSig2PublicInputs,
     witness_data: &BMuSig2Witness,
+    nonce_count: usize,
 ) -> Result<Vec<[u8; 32]>, String> {
-    let wasm_path = PathBuf::from(workspace_root).join(WASM_PATH);
-    
+    let (_, wasm_rel) = get_paths(nonce_count);
+    let wasm_path = PathBuf::from(workspace_root).join(wasm_rel);
+    let num_public = num_pub(nonce_count);
+
     if !wasm_path.exists() {
         return Err(format!(
             "WASM witness calculator not found at {:?}. Compile the circuit first.",
             wasm_path
         ));
     }
-    
+
     let mut input = CircuitInput::new();
-    
-    // Public inputs: X[2], R1[2], R2[2], b, c, C0[2], Cmsg, ek[2]
+
+    // Public inputs
     input.add_array("X", &[
         bytes_to_decimal(&public_inputs.x_agg.0),
         bytes_to_decimal(&public_inputs.x_agg.1),
     ]);
-    input.add_array("R1", &[
-        bytes_to_decimal(&public_inputs.r1.0),
-        bytes_to_decimal(&public_inputs.r1.1),
-    ]);
-    input.add_array("R2", &[
-        bytes_to_decimal(&public_inputs.r2.0),
-        bytes_to_decimal(&public_inputs.r2.1),
-    ]);
+
+    // Nonce arrays: R1, R2, and optionally R3, R4
+    let nonce_names = ["R1", "R2", "R3", "R4"];
+    for (i, (rx, ry)) in public_inputs.nonce_aggs.iter().enumerate() {
+        input.add_array(nonce_names[i], &[
+            bytes_to_decimal(rx),
+            bytes_to_decimal(ry),
+        ]);
+    }
+
     input.add_signal("b", &bytes_to_decimal(&public_inputs.b));
     input.add_signal("c", &bytes_to_decimal(&public_inputs.c));
     input.add_array("C0", &[
@@ -140,20 +216,19 @@ fn compute_witness(
         bytes_to_decimal(&public_inputs.ek.0),
         bytes_to_decimal(&public_inputs.ek.1),
     ]);
-    
-    // Private inputs: rho, witness[]
+
+    // Private inputs
     input.add_signal("rho", &bytes_to_decimal(&witness_data.rho));
     let witness_strs: Vec<String> = witness_data.witness_data.iter()
         .map(|w| bytes_to_decimal(w))
         .collect();
     input.add_array("witness", &witness_strs);
-    
-    // Calculate witness using WASM
+
     let full_witness = witness::calculate_witness(&wasm_path, &input)
         .map_err(|e| format!("WASM witness calculation failed: {}", e))?;
-    
-    if full_witness.len() > NUM_PUBLIC_INPUTS + 1 {
-        Ok(full_witness[NUM_PUBLIC_INPUTS + 1..].to_vec())
+
+    if full_witness.len() > num_public + 1 {
+        Ok(full_witness[num_public + 1..].to_vec())
     } else {
         Err("Witness too short".to_string())
     }
@@ -163,92 +238,56 @@ pub fn prove(
     workspace_root: &str,
     public_inputs: &BMuSig2PublicInputs,
     witness: &BMuSig2Witness,
+    nonce_count: usize,
 ) -> Result<BMuSig2Proof, String> {
-    let inst = CIRCUIT_INSTANCE.get()
+    let (circuit_lock, gens_lock) = get_circuit(nonce_count);
+    let inst = circuit_lock.get()
         .ok_or("Circuit not initialized. Call init_circuit() first.")?;
-    let gens = NIZK_GENS.get()
+    let gens = gens_lock.get()
         .ok_or("Generators not initialized.")?;
-    
-    // Build public inputs array (13 field elements)
-    // CRITICAL: Order must match circuit signal DECLARATION order (not the {public} list order):
-    //   signal input X[2];     -> indices 1-2
-    //   signal input R1[2];    -> indices 3-4
-    //   signal input R2[2];    -> indices 5-6
-    //   signal input b;        -> index 7
-    //   signal input c;        -> index 8
-    //   signal input Cmsg;     -> index 9
-    //   signal input C0[2];    -> indices 10-11
-    //   signal input ek[2];    -> indices 12-13
-    // Flattened: X[0], X[1], R1[0], R1[1], R2[0], R2[1], b, c, Cmsg, C0[0], C0[1], ek[0], ek[1]
-    let mut pub_input_bytes: Vec<[u8; 32]> = Vec::new();
-    pub_input_bytes.push(public_inputs.x_agg.0);
-    pub_input_bytes.push(public_inputs.x_agg.1);
-    pub_input_bytes.push(public_inputs.r1.0);
-    pub_input_bytes.push(public_inputs.r1.1);
-    pub_input_bytes.push(public_inputs.r2.0);
-    pub_input_bytes.push(public_inputs.r2.1);
-    pub_input_bytes.push(public_inputs.b);
-    pub_input_bytes.push(public_inputs.c);
-    pub_input_bytes.push(public_inputs.c_msg);    // Cmsg before C0!
-    pub_input_bytes.push(public_inputs.c0.0);
-    pub_input_bytes.push(public_inputs.c0.1);
-    pub_input_bytes.push(public_inputs.ek.0);
-    pub_input_bytes.push(public_inputs.ek.1);
-    
+
+    let pub_input_bytes = build_pub_input_bytes(public_inputs);
+
     let inputs = InputsAssignment::new(&pub_input_bytes)
         .map_err(|e| format!("Failed to create inputs assignment: {:?}", e))?;
-    
-    let witness_bytes = compute_witness(workspace_root, public_inputs, witness)?;
-    
+
+    let witness_bytes = compute_witness(workspace_root, public_inputs, witness, nonce_count)?;
+
     let vars = VarsAssignment::new(&witness_bytes)
         .map_err(|e| format!("Failed to create vars assignment: {:?}", e))?;
-    
+
     if !inst.is_sat(&vars, &inputs).unwrap_or(false) {
         return Err("Witness does not satisfy R1CS constraints!".to_string());
     }
-    
-    // Generate the proof
+
     let mut transcript = Transcript::new(b"BMuSig2");
     let proof = NIZK::prove(inst, vars, &inputs, gens, &mut transcript);
-    
-    // Serialize the proof
+
     let proof_bytes = bincode::serialize(&proof)
         .map_err(|e| format!("Failed to serialize proof: {:?}", e))?;
-    
+
     Ok(BMuSig2Proof { proof_bytes })
 }
 
 pub fn verify(
     public_inputs: &BMuSig2PublicInputs,
     proof: &BMuSig2Proof,
+    nonce_count: usize,
 ) -> Result<bool, String> {
-    let inst = CIRCUIT_INSTANCE.get()
+    let (circuit_lock, gens_lock) = get_circuit(nonce_count);
+    let inst = circuit_lock.get()
         .ok_or("Circuit not initialized. Call init_circuit() first.")?;
-    let gens = NIZK_GENS.get()
+    let gens = gens_lock.get()
         .ok_or("Generators not initialized.")?;
-    
-    // Deserialize the proof
+
     let nizk_proof: NIZK = bincode::deserialize(&proof.proof_bytes)
         .map_err(|e| format!("Failed to deserialize proof: {:?}", e))?;
-    
-    let mut pub_input_bytes: Vec<[u8; 32]> = Vec::new();
-    pub_input_bytes.push(public_inputs.x_agg.0);
-    pub_input_bytes.push(public_inputs.x_agg.1);
-    pub_input_bytes.push(public_inputs.r1.0);
-    pub_input_bytes.push(public_inputs.r1.1);
-    pub_input_bytes.push(public_inputs.r2.0);
-    pub_input_bytes.push(public_inputs.r2.1);
-    pub_input_bytes.push(public_inputs.b);
-    pub_input_bytes.push(public_inputs.c);
-    pub_input_bytes.push(public_inputs.c_msg);    // Cmsg before C0!
-    pub_input_bytes.push(public_inputs.c0.0);
-    pub_input_bytes.push(public_inputs.c0.1);
-    pub_input_bytes.push(public_inputs.ek.0);
-    pub_input_bytes.push(public_inputs.ek.1);
-    
+
+    let pub_input_bytes = build_pub_input_bytes(public_inputs);
+
     let inputs = InputsAssignment::new(&pub_input_bytes)
         .map_err(|e| format!("Failed to create inputs assignment: {:?}", e))?;
-    
+
     let mut transcript = Transcript::new(b"BMuSig2");
     match nizk_proof.verify(inst, &inputs, &mut transcript, gens) {
         Ok(()) => Ok(true),
@@ -272,13 +311,13 @@ pub fn ark_fr_to_bytes(fr: &ark_secp256k1::Fr) -> [u8; 32] {
 pub fn ark_point_to_bytes(p: &ark_secp256k1::Affine) -> ([u8; 32], [u8; 32]) {
     use ark_ff::PrimeField;
     use ark_ec::AffineRepr;
-    
+
     let x = p.x();
     let y = p.y();
-    
+
     let mut x_bytes = [0u8; 32];
     let mut y_bytes = [0u8; 32];
-    
+
     if let Some(x_val) = x {
         let x_big = x_val.into_bigint();
         for (i, limb) in x_big.0.iter().enumerate() {
@@ -286,7 +325,7 @@ pub fn ark_point_to_bytes(p: &ark_secp256k1::Affine) -> ([u8; 32], [u8; 32]) {
             x_bytes[i*8..(i+1)*8].copy_from_slice(&limb_bytes);
         }
     }
-    
+
     if let Some(y_val) = y {
         let y_big = y_val.into_bigint();
         for (i, limb) in y_big.0.iter().enumerate() {
@@ -294,7 +333,7 @@ pub fn ark_point_to_bytes(p: &ark_secp256k1::Affine) -> ([u8; 32], [u8; 32]) {
             y_bytes[i*8..(i+1)*8].copy_from_slice(&limb_bytes);
         }
     }
-    
+
     (x_bytes, y_bytes)
 }
 
@@ -308,7 +347,7 @@ pub fn secq_fe_to_bytes(fe: &poseidon::poseidon_k256::FieldElement) -> [u8; 32] 
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     #[test]
     fn test_circuit_load() {
         let workspace = std::env::current_dir()
@@ -317,13 +356,13 @@ mod tests {
             .parent().unwrap()
             .to_string_lossy()
             .to_string();
-        
-        let r1cs_path = PathBuf::from(&workspace).join(R1CS_PATH);
+
+        let r1cs_path = PathBuf::from(&workspace).join(R1CS_2);
         if r1cs_path.exists() {
             let result = init_circuit(&workspace);
             assert!(result.is_ok(), "Failed to load circuit: {:?}", result);
             assert!(is_initialized());
-            
+
             if let Some((cons, vars, inputs)) = get_circuit_stats() {
                 println!("Circuit: {} constraints, {} vars, {} inputs", cons, vars, inputs);
             }

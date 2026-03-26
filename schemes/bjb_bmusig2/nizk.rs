@@ -18,13 +18,19 @@ use thiserror::Error;
 /// Type alias for Groth16 on BN254 (no special reduction needed - it's built into the function)
 type GrothBn = Groth16<Bn254>;
 
-/// Circuit artifacts path (relative to project root)
-const CIRCUIT_WASM: &str = "circom_circuits/BMuSig2_bjb/build/bmusig2_bjb_js/bmusig2_bjb.wasm";
-const CIRCUIT_R1CS: &str = "circom_circuits/BMuSig2_bjb/build/bmusig2_bjb.r1cs";
+/// Circuit artifacts paths (relative to project root)
+const CIRCUIT_WASM_2: &str = "circom_circuits/BMuSig2_bjb/build/bmusig2_bjb_js/bmusig2_bjb.wasm";
+const CIRCUIT_R1CS_2: &str = "circom_circuits/BMuSig2_bjb/build/bmusig2_bjb.r1cs";
+const CIRCUIT_WASM_4: &str = "circom_circuits/BMuSig2_bjb/build_4nonce/bmusig2_bjb_4nonce_js/bmusig2_bjb_4nonce.wasm";
+const CIRCUIT_R1CS_4: &str = "circom_circuits/BMuSig2_bjb/build_4nonce/bmusig2_bjb_4nonce.r1cs";
 
-/// Global proving key (lazy initialized)
+/// 2-nonce proving/verifying keys
 static PROVING_KEY: OnceCell<ProvingKey<Bn254>> = OnceCell::new();
 static VERIFYING_KEY: OnceCell<PreparedVerifyingKey<Bn254>> = OnceCell::new();
+
+/// 4-nonce proving/verifying keys
+static PROVING_KEY_4: OnceCell<ProvingKey<Bn254>> = OnceCell::new();
+static VERIFYING_KEY_4: OnceCell<PreparedVerifyingKey<Bn254>> = OnceCell::new();
 
 // Thread-local storage for the current proof's verifying key
 // This is needed because each prove() generates fresh keys
@@ -92,30 +98,36 @@ fn fr_to_bigint(f: &Fr) -> BigInt {
 /// Public inputs for the BJB_BMuSig2 circuit
 #[derive(Clone, Debug)]
 pub struct BJBPublicInputs {
-    pub x: BJBPoint,       // Aggregated public key
-    pub r1: BJBPoint,      // First aggregate nonce
-    pub r2: BJBPoint,      // Second aggregate nonce
-    pub r: BJBPoint,       // Aggregated nonce R = R1 + b*R2
-    pub b: Fr,             // Nonce coefficient
-    pub c: Fr,             // Blinded challenge
-    pub cmsg: Fr,          // Encrypted message
-    pub c0: BJBPoint,      // ElGamal C0 = g^rho
-    pub ek: BJBPoint,      // Encryption public key
+    pub x: BJBPoint,                // Aggregated public key
+    pub nonce_aggs: Vec<BJBPoint>,  // [R1, R2] or [R1, R2, R3, R4]
+    pub r: BJBPoint,                // Aggregated nonce R
+    pub b: Fr,                      // Nonce coefficient
+    pub c: Fr,                      // Blinded challenge
+    pub cmsg: Fr,                   // Encrypted message
+    pub c0: BJBPoint,               // ElGamal C0 = g^rho
+    pub ek: BJBPoint,               // Encryption public key
 }
 
 impl BJBPublicInputs {
+    pub fn nonce_count(&self) -> usize {
+        self.nonce_aggs.len()
+    }
+
     pub fn to_vec(&self) -> Vec<Fr> {
-        vec![
-            self.x.x, self.x.y,
-            self.r1.x, self.r1.y,
-            self.r2.x, self.r2.y,
+        let mut v = vec![self.x.x, self.x.y];
+        for r in &self.nonce_aggs {
+            v.push(r.x);
+            v.push(r.y);
+        }
+        v.extend_from_slice(&[
             self.r.x, self.r.y,
             self.b,
             self.c,
             self.cmsg,
             self.c0.x, self.c0.y,
             self.ek.x, self.ek.y,
-        ]
+        ]);
+        v
     }
 }
 
@@ -149,14 +161,30 @@ impl BJBProof {
     }
 }
 
+/// Initialize 2-nonce circuit (backward compatible)
 pub fn init_circuit(base_path: &Path) -> Result<(), NizkError> {
-    let wasm_path = base_path.join(CIRCUIT_WASM);
-    let r1cs_path = base_path.join(CIRCUIT_R1CS);
+    init_circuit_with_nonce_count(base_path, 2)
+}
 
-    
+/// Initialize circuit for the given nonce count (2 or 4)
+pub fn init_circuit_with_nonce_count(base_path: &Path, nonce_count: usize) -> Result<(), NizkError> {
+    let (wasm_rel, r1cs_rel, pk_cell, vk_cell) = match nonce_count {
+        2 => (CIRCUIT_WASM_2, CIRCUIT_R1CS_2, &PROVING_KEY, &VERIFYING_KEY),
+        4 => (CIRCUIT_WASM_4, CIRCUIT_R1CS_4, &PROVING_KEY_4, &VERIFYING_KEY_4),
+        _ => return Err(NizkError::ProofGeneration("nonce_count must be 2 or 4".into())),
+    };
+
+    // Already initialized?
+    if pk_cell.get().is_some() {
+        return Ok(());
+    }
+
+    let wasm_path = base_path.join(wasm_rel);
+    let r1cs_path = base_path.join(r1cs_rel);
+
     let cfg = CircomConfig::<Fr>::new(&wasm_path, &r1cs_path)
         .map_err(|e| NizkError::ProofGeneration(format!("Failed to load circuit: {}", e)))?;
-    
+
     let builder = CircomBuilder::new(cfg);
     let circom = builder.setup();
 
@@ -166,16 +194,25 @@ pub fn init_circuit(base_path: &Path) -> Result<(), NizkError> {
 
     let pvk = GrothBn::process_vk(&params.vk)
         .map_err(|e| NizkError::ProofGeneration(format!("VK processing failed: {}", e)))?;
-    
-    PROVING_KEY.set(params).map_err(|_| NizkError::ProofGeneration("Already initialized".into()))?;
-    VERIFYING_KEY.set(pvk).map_err(|_| NizkError::ProofGeneration("Already initialized".into()))?;
+
+    pk_cell.set(params).map_err(|_| NizkError::ProofGeneration("Already initialized".into()))?;
+    vk_cell.set(pvk).map_err(|_| NizkError::ProofGeneration("Already initialized".into()))?;
 
     Ok(())
 }
 
-/// Check if circuit is initialized
+/// Check if 2-nonce circuit is initialized
 pub fn is_initialized() -> bool {
     PROVING_KEY.get().is_some()
+}
+
+/// Check if circuit for given nonce count is initialized
+pub fn is_initialized_for(nonce_count: usize) -> bool {
+    match nonce_count {
+        2 => PROVING_KEY.get().is_some(),
+        4 => PROVING_KEY_4.get().is_some(),
+        _ => false,
+    }
 }
 
 pub fn prove(
@@ -183,8 +220,14 @@ pub fn prove(
     public_inputs: &BJBPublicInputs,
     witness: &BJBWitness,
 ) -> Result<(BJBProof, Vec<Fr>, ProveMetrics), NizkError> {
-    let wasm_path = base_path.join(CIRCUIT_WASM);
-    let r1cs_path = base_path.join(CIRCUIT_R1CS);
+    let nonce_count = public_inputs.nonce_count();
+    let (wasm_rel, r1cs_rel) = match nonce_count {
+        2 => (CIRCUIT_WASM_2, CIRCUIT_R1CS_2),
+        4 => (CIRCUIT_WASM_4, CIRCUIT_R1CS_4),
+        _ => return Err(NizkError::ProofGeneration("nonce_count must be 2 or 4".into())),
+    };
+    let wasm_path = base_path.join(wasm_rel);
+    let r1cs_path = base_path.join(r1cs_rel);
 
     // ===== Circuit Loading =====
     let circuit_load_start = Instant::now();
@@ -195,16 +238,15 @@ pub fn prove(
 
     // ===== Input Building =====
     let input_build_start = Instant::now();
-    // Set public inputs (as BigInt)
     // X[2]
     builder.push_input("X", fr_to_bigint(&public_inputs.x.x));
     builder.push_input("X", fr_to_bigint(&public_inputs.x.y));
-    // R1[2]
-    builder.push_input("R1", fr_to_bigint(&public_inputs.r1.x));
-    builder.push_input("R1", fr_to_bigint(&public_inputs.r1.y));
-    // R2[2]
-    builder.push_input("R2", fr_to_bigint(&public_inputs.r2.x));
-    builder.push_input("R2", fr_to_bigint(&public_inputs.r2.y));
+    // Nonce arrays: R1, R2, and optionally R3, R4
+    let nonce_names = ["R1", "R2", "R3", "R4"];
+    for (i, nonce) in public_inputs.nonce_aggs.iter().enumerate() {
+        builder.push_input(nonce_names[i], fr_to_bigint(&nonce.x));
+        builder.push_input(nonce_names[i], fr_to_bigint(&nonce.y));
+    }
     // R[2] (aggregated nonce)
     builder.push_input("R", fr_to_bigint(&public_inputs.r.x));
     builder.push_input("R", fr_to_bigint(&public_inputs.r.y));
@@ -220,7 +262,7 @@ pub fn prove(
     // ek[2]
     builder.push_input("ek", fr_to_bigint(&public_inputs.ek.x));
     builder.push_input("ek", fr_to_bigint(&public_inputs.ek.y));
-    
+
     // Set private inputs
     builder.push_input("rho", fr_to_bigint(&witness.rho));
     for w in &witness.witness {
@@ -327,8 +369,17 @@ pub fn verify(
     circuit_inputs: &[Fr],
     proof: &BJBProof,
 ) -> Result<(bool, VerifyMetrics), NizkError> {
+    verify_with_nonce_count(circuit_inputs, proof, 2)
+}
+
+/// Verify with explicit nonce count for VK selection
+pub fn verify_with_nonce_count(
+    circuit_inputs: &[Fr],
+    proof: &BJBProof,
+    nonce_count: usize,
+) -> Result<(bool, VerifyMetrics), NizkError> {
     let groth16_verify_start = Instant::now();
-    
+
     // First try thread-local PVK (from most recent prove() call)
     let result = CURRENT_PVK.with(|cell| {
         if let Some(pvk) = cell.borrow().as_ref() {
@@ -337,23 +388,26 @@ pub fn verify(
             None
         }
     });
-    
+
     let valid = if let Some(verify_result) = result {
         verify_result.map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?
     } else {
-        let pvk = VERIFYING_KEY.get().ok_or(NizkError::NotInitialized)?;
+        // Fall back to global VK
+        let pvk = match nonce_count {
+            4 => VERIFYING_KEY_4.get().ok_or(NizkError::NotInitialized)?,
+            _ => VERIFYING_KEY.get().ok_or(NizkError::NotInitialized)?,
+        };
 
-        // Use Groth16<Bn254> without CircomReduction for verification
         Groth16::<Bn254>::verify_with_processed_vk(pvk, circuit_inputs, &proof.proof)
             .map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?
     };
-    
+
     let groth16_verify_time = groth16_verify_start.elapsed();
-    
+
     let metrics = VerifyMetrics {
         groth16_verify_time,
     };
-    
+
     Ok((valid, metrics))
 }
 
@@ -393,8 +447,10 @@ mod tests {
         // tests the API
         let public_inputs = BJBPublicInputs {
             x: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
-            r1: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
-            r2: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
+            nonce_aggs: vec![
+                BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
+                BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
+            ],
             r: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
             b: Fr::rand(&mut rng),
             c: Fr::rand(&mut rng),

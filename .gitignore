@@ -15,7 +15,7 @@ Thumbs.db
 
 # PDF files (large documents)
 *.pdf
-
+CLAUDE.md
 # Node.js
 node_modules/
 package-lock.json
@@ -28,6 +28,7 @@ package-lock.json
 *.r1cs
 *.sym
 *.wasm
+.cargo
 
 # Foundry - install with `forge install`
 /contracts/lib/
@@ -35,14 +36,12 @@ package-lock.json
 /contracts/out/
 
 # circomlib - install with `npm install` or reference from package.json
-Blind-Schnorr-Signatures/circomlib/
 circom_circuits/circomlib/
 
 # Local development directories (keep locally but don't track in repo)
 bm-poc/
 elliptic-curve-solidity/
 schnorr-verify/
-Blind-Schnorr-Signatures/
 
 # Large files (use git-lfs for these if needed)
 *.ptau

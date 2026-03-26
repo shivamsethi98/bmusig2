@@ -19,34 +19,44 @@ use ff::PrimeField as FfPrimeField;
 #[derive(Clone)]
 #[allow(non_snake_case)]
 pub struct BMuSig2SignerSession {
-    pub r1: Fr,           // First nonce secret
-    pub r2: Fr,           // Second nonce secret  
-    pub R1: Projective,   // First nonce public
-    pub R2: Projective,   // Second nonce public
+    pub nonces: Vec<Fr>,           // [r1, r2] or [r1, r2, r3, r4]
+    pub nonce_pubs: Vec<Projective>, // [R1, R2] or [R1, R2, R3, R4]
 }
 
 /// BMuSig2 Signer with secret key and per-session state
 pub struct BMuSig2Signer {
     pub secret_key: Fr,
     pub public_key: Affine,
-    pub key_agg_coef: Fr,  
-    pub commitment: Option<Projective>, 
+    pub key_agg_coef: Fr,
+    pub commitment: Option<Projective>,
     session: Option<BMuSig2SignerSession>,
     last_proof_ver_time: Option<std::time::Duration>,
+    nonce_count: usize,
 }
 
 impl BMuSig2Signer {
     pub fn new(secret_key: Fr) -> Self {
+        Self::new_with_nonce_count(secret_key, 2)
+    }
+
+    pub fn new_with_nonce_count(secret_key: Fr, nonce_count: usize) -> Self {
+        assert!(nonce_count == 2 || nonce_count == 4, "nonce_count must be 2 or 4");
         let g = crate::helpers::circuit_generator();
         let public_key = (g * secret_key).into_affine();
         BMuSig2Signer {
             secret_key,
             public_key,
-            key_agg_coef: Fr::from(1u64), // Will be set properly in setup
+            key_agg_coef: Fr::from(1u64),
             commitment: None,
             session: None,
             last_proof_ver_time: None,
+            nonce_count,
         }
+    }
+
+    /// Get the nonce count for this signer
+    pub fn nonce_count(&self) -> usize {
+        self.nonce_count
     }
 
     /// Get the time spent in NIZK proof verification during the last Round 1 handling
@@ -62,26 +72,38 @@ impl BMuSig2Signer {
     /// Generate fresh nonces for a new session
     fn generate_nonces(&mut self) {
         let mut rng = OsRng;
-        // CRITICAL: Use circuit's generator point, not standard secp256k1
         let g = crate::helpers::circuit_generator();
-        
-        let r1 = Fr::rand(&mut rng);
-        let r2 = Fr::rand(&mut rng);
-        let r1_pub = g * r1;
-        let r2_pub = g * r2;
-        
+
+        let mut nonces = Vec::with_capacity(self.nonce_count);
+        let mut nonce_pubs = Vec::with_capacity(self.nonce_count);
+
+        for _ in 0..self.nonce_count {
+            let r = Fr::rand(&mut rng);
+            let r_pub = g * r;
+            nonces.push(r);
+            nonce_pubs.push(r_pub);
+        }
+
         self.session = Some(BMuSig2SignerSession {
-            r1,
-            r2,
-            R1: r1_pub,
-            R2: r2_pub,
+            nonces,
+            nonce_pubs,
         });
     }
 
-    /// Compute partial signature: s_i = r1 + b*r2 + c*a_i*x_i
+    /// Compute partial signature: s_i = Σ nonces[l] * b^l + c*a_i*x_i
+    /// b powers are computed in field p (matching the circuit) then converted to Fr.
     fn sign_partial(&self, b: Fr, c: Fr) -> Fr {
         let session = self.session.as_ref().expect("No active session");
-        let s = session.r1 + (b * session.r2) + (c * self.key_agg_coef * self.secret_key);
+        // Convert b to field p for power computation
+        let b_bytes = nizk::ark_fr_to_bytes(&b);
+        let b_secq = bytes_to_secq_fe(&b_bytes);
+        let b_powers = compute_b_powers(&b_secq, self.nonce_count);
+
+        let mut s = Fr::zero();
+        for (l, nonce) in session.nonces.iter().enumerate() {
+            s += *nonce * b_powers[l];
+        }
+        s += c * self.key_agg_coef * self.secret_key;
         s
     }
 }
@@ -95,15 +117,17 @@ impl BlindProtocolSigner for BMuSig2Signer {
                 if !commitment_bytes.is_empty() {
                     self.commitment = Some(ark_from_bytes(&commitment_bytes));
                 }
-                
+
                 self.generate_nonces();
                 let session = self.session.as_ref().unwrap();
-                
-                // Serialize (R1, R2)
-                let mut payload = ark_to_bytes(&session.R1);
-                payload.extend(ark_to_bytes(&session.R2));
-                
-                log_size("Signer Round1 (R1, R2)", payload.len());
+
+                // Serialize nonce public keys (33 bytes each, compressed)
+                let mut payload = Vec::new();
+                for nonce_pub in &session.nonce_pubs {
+                    payload.extend(ark_to_bytes(nonce_pub));
+                }
+
+                log_size("Signer Round1 (nonces)", payload.len());
                 Ok(ProtocolMessage::Round1(payload))
             }
             
@@ -163,7 +187,7 @@ impl BlindProtocolSigner for BMuSig2Signer {
                 // Without this check, a malicious user could extract signatures
                 // that can be forged, breaking the blindness property.
                 let proof_ver_start = std::time::Instant::now();
-                let proof_valid = nizk::verify(&public_inputs, &proof)
+                let proof_valid = nizk::verify(&public_inputs, &proof, self.nonce_count)
                     .map_err(|e| format!("Proof verification error: {}", e))?;
                 let proof_ver_time = proof_ver_start.elapsed();
                 self.last_proof_ver_time = Some(proof_ver_time);
@@ -192,20 +216,19 @@ impl BlindProtocolSigner for BMuSig2Signer {
 /// Internal state for the BMuSig2 user across rounds
 struct BMuSig2UserState {
     message: Vec<u8>,
-    witness_data: [[u8; 32]; 1], 
+    witness_data: [[u8; 32]; 1],
     alpha: Fr,              // Blinding factor for signature
     beta: Fr,               // Blinding factor for challenge
     rho: Fr,                // Encryption randomness (for NIZK witness)
     agg_pubkey: Projective, // X_agg = Σ a_i * X_i
-    
+
     // Encryption components (computed from rho)
     c0: Projective,         // C0 = g^ρ
     ek: Projective,         // Encryption public key
-    
+
     // Cached from Round 1 responses
-    r1_agg: Projective,     // Aggregated R1
-    r2_agg: Projective,     // Aggregated R2
-    nonce_coef: Fr,         // b = H_non(X_agg, R1_agg, R2_agg, m)
+    nonce_aggs: Vec<Projective>, // [R1_agg, R2_agg] or [R1_agg..R4_agg]
+    nonce_coef: Fr,         // b = H_non(X_agg, R1_agg, ..., m)
     r_prime: Projective,    // R' = R + α*G + β*X_agg
     c_prime: Fr,            // c' = H_sig(X_agg, R', m)
     s_final: Fr,            // Final unblinded signature scalar
@@ -219,18 +242,23 @@ pub struct BMuSig2User {
     state: Option<BMuSig2UserState>,
     round: u8,
     last_proof_gen_time: Option<std::time::Duration>,
+    nonce_count: usize,
 }
 
 impl BMuSig2User {
     pub fn new(signer_pubkeys: Vec<Affine>, message: Vec<u8>) -> Self {
-        // Default workspace root - can be overridden
         let workspace_root = std::env::current_dir()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| ".".to_string());
         Self::with_workspace(signer_pubkeys, message, workspace_root)
     }
-    
+
     pub fn with_workspace(signer_pubkeys: Vec<Affine>, message: Vec<u8>, workspace_root: String) -> Self {
+        Self::with_workspace_and_nonce_count(signer_pubkeys, message, workspace_root, 2)
+    }
+
+    pub fn with_workspace_and_nonce_count(signer_pubkeys: Vec<Affine>, message: Vec<u8>, workspace_root: String, nonce_count: usize) -> Self {
+        assert!(nonce_count == 2 || nonce_count == 4, "nonce_count must be 2 or 4");
         BMuSig2User {
             signer_pubkeys,
             message,
@@ -238,7 +266,13 @@ impl BMuSig2User {
             state: None,
             round: 0,
             last_proof_gen_time: None,
+            nonce_count,
         }
+    }
+
+    /// Get the nonce count for this user
+    pub fn nonce_count(&self) -> usize {
+        self.nonce_count
     }
 
     /// Get the time spent in NIZK proof generation during the last Round 1 processing
@@ -313,8 +347,7 @@ impl BlindProtocolUser for BMuSig2User {
                     agg_pubkey,
                     c0,
                     ek,
-                    r1_agg: Projective::zero(),
-                    r2_agg: Projective::zero(),
+                    nonce_aggs: vec![Projective::zero(); self.nonce_count],
                     nonce_coef: Fr::zero(),
                     r_prime: Projective::zero(),
                     c_prime: Fr::zero(),
@@ -327,78 +360,82 @@ impl BlindProtocolUser for BMuSig2User {
             // Received nonces from signers, compute and send blinded challenge
             1 => {
                 self.round = 2;
+                let nonce_count = self.nonce_count;
                 let state = self.state.as_mut().unwrap();
-                // CRITICAL: Use circuit's generator point, NOT standard secp256k1 generator
                 let g = crate::helpers::circuit_generator();
-                
-                // Parse all signer nonces
-                let mut r1_agg = Projective::zero();
-                let mut r2_agg = Projective::zero();
-                
+
+                // Parse all signer nonces (nonce_count * 33 bytes per signer)
+                let mut nonce_aggs = vec![Projective::zero(); nonce_count];
+
                 for resp in responses {
                     if let ProtocolMessage::Round1(data) = resp {
-                        // Each response has R1 (33 bytes compressed) || R2 (33 bytes)
-                        let r1: Projective = ark_from_bytes(&data[0..33]);
-                        let r2: Projective = ark_from_bytes(&data[33..66]);
-                        r1_agg += r1;
-                        r2_agg += r2;
+                        for l in 0..nonce_count {
+                            let start = l * 33;
+                            let r: Projective = ark_from_bytes(&data[start..start + 33]);
+                            nonce_aggs[l] += r;
+                        }
                     }
                 }
-                
-                // Cache aggregated nonces for NIZK
-                state.r1_agg = r1_agg;
-                state.r2_agg = r2_agg;
-                
-                // Compute message hash = SHA256(witness_data) - this is what the circuit computes
+
+                // Cache aggregated nonces
+                state.nonce_aggs = nonce_aggs.clone();
+
+                // Compute message hash = SHA256(witness_data)
                 let msg_hash = compute_sha256_witness(&state.witness_data);
-                
-                // Compute nonce coefficient: b = H_non(X_agg, R1_agg, R2_agg, msg_hash)
-                let b = compute_nonce_coef(&state.agg_pubkey, &r1_agg, &r2_agg, &msg_hash);
+
+                // Compute nonce coefficient: b = H_non(X_agg, R1..Rn, msg_hash)
+                let (b, b_secq) = compute_nonce_coef_generic(&state.agg_pubkey, &nonce_aggs, &msg_hash);
                 state.nonce_coef = b;
-                
-                // Compute effective nonce: R = R1_agg + b * R2_agg
-                let r_effective = r1_agg + (r2_agg * b);
-                
+
+                // Compute effective nonce: R = Σ R_l * b^l
+                // CRITICAL: b powers must be computed in field p (matching the circuit),
+                // not in field q (Fr). The circuit does b2 <== b*b in its native field p.
+                let b_powers = compute_b_powers(&b_secq, nonce_count);
+                let mut r_effective = Projective::zero();
+                for (l, r_agg) in nonce_aggs.iter().enumerate() {
+                    r_effective += *r_agg * b_powers[l];
+                }
+
                 // Blind the nonce: R' = R + α*G + β*X_agg
                 let r_prime = r_effective + (g * state.alpha) + (state.agg_pubkey * state.beta);
                 state.r_prime = r_prime;
-                
-                // Compute challenge: c' = SHA256(R'.x || X.x || msg_hash) matching circuit
+
+                // Compute challenge: c' = SHA256(R'.x || X.x || msg_hash)
                 let c_prime = compute_challenge_circuit(&r_prime, &state.agg_pubkey, &msg_hash);
                 state.c_prime = c_prime;
-                
+
                 // Blinded challenge: c = c' + β
                 let c_blinded = c_prime + state.beta;
-                
-                // Build public inputs for NIZK (the statement θ in the paper)
+
+                // Build public inputs for NIZK
                 let pub_inputs = build_public_inputs(state, c_blinded);
-                
+
                 // Build the witness (private inputs)
                 let witness = BMuSig2Witness {
                     rho: nizk::ark_fr_to_bytes(&state.rho),
                     witness_data: state.witness_data,
                 };
-                
-                // Generate NIZK proof (timed accurately)
+
+                // Generate NIZK proof
                 println!("   Generating NIZK proof...");
                 let proof_gen_start = std::time::Instant::now();
-                let proof = nizk::prove(&self.workspace_root, &pub_inputs, &witness)
+                let proof = nizk::prove(&self.workspace_root, &pub_inputs, &witness, nonce_count)
                     .map_err(|e| format!("NIZK proof failed: {}", e))?;
                 let proof_gen_time = proof_gen_start.elapsed();
                 self.last_proof_gen_time = Some(proof_gen_time);
                 println!("   Proof generated ({} bytes) in {:?}", proof.size(), proof_gen_time);
-                
+
                 // Serialize public inputs
                 let pub_inputs_bytes = bincode::serialize(&pub_inputs)
                     .map_err(|e| format!("Failed to serialize public inputs: {}", e))?;
-                
+
                 // Send: c || b || pub_inputs_len || pub_inputs || proof
                 let mut payload = ark_to_bytes(&c_blinded);
                 payload.extend(ark_to_bytes(&b));
                 payload.extend((pub_inputs_bytes.len() as u32).to_le_bytes());
                 payload.extend(&pub_inputs_bytes);
                 payload.extend(&proof.proof_bytes);
-                
+
                 log_size("User Round1 (c, b, proof)", payload.len());
                 Ok(Some(ProtocolMessage::Round1(payload)))
             }
@@ -501,6 +538,15 @@ fn poseidon_sponge_7(inputs: &[SecqFieldElement; 7]) -> SecqFieldElement {
     h6
 }
 
+fn poseidon_sponge_n(inputs: &[SecqFieldElement]) -> SecqFieldElement {
+    assert!(inputs.len() >= 2);
+    let mut acc = poseidon_hash(&[inputs[0], inputs[1]]);
+    for inp in &inputs[2..] {
+        acc = poseidon_hash(&[acc, *inp]);
+    }
+    acc
+}
+
 
 fn compute_poseidon_blinding(x: SecqFieldElement, y: SecqFieldElement) -> (SecqFieldElement, SecqFieldElement, SecqFieldElement) {
     use poseidon::poseidon_k256::hash_full_state;
@@ -509,43 +555,70 @@ fn compute_poseidon_blinding(x: SecqFieldElement, y: SecqFieldElement) -> (SecqF
 }
 
 /// Compute nonce coefficient: b = PoseidonSponge7(X.x, X.y, R1.x, R1.y, R2.x, R2.y, msg)
-/// 
-/// This MUST match the circuit's PoseidonSponge7 computation exactly:
-/// 1. Each coordinate is a secq256k1 field element
-/// 2. The message is the SHA256 hash of witness data (as a field element)
-/// 3. Chain 6 Poseidon(2) calls in sponge mode
-/// 4. Result is a secq256k1 field element
+/// For 2-nonce variant only (backward compatible)
+#[allow(dead_code)]
 fn compute_nonce_coef(
-    x_agg: &Projective, 
-    r1_agg: &Projective, 
-    r2_agg: &Projective, 
-    msg_hash: &[u8; 32]  // This should be SHA256(witness)
+    x_agg: &Projective,
+    r1_agg: &Projective,
+    r2_agg: &Projective,
+    msg_hash: &[u8; 32]
 ) -> Fr {
-    use ark_ff::PrimeField;
+    compute_nonce_coef_generic(x_agg, &[*r1_agg, *r2_agg], msg_hash).0
+}
+
+/// Compute nonce coefficient for any nonce count:
+/// 2-nonce: b = PoseidonSponge7(X.x, X.y, R1.x, R1.y, R2.x, R2.y, msg)
+/// 4-nonce: b = PoseidonSponge11(X.x, X.y, R1.x, R1.y, R2.x, R2.y, R3.x, R3.y, R4.x, R4.y, msg)
+///
+/// Returns (b_fr, b_secq) where b_fr is for protocol use and b_secq is the raw
+/// field-p value needed for computing b^2, b^3 correctly (matching the circuit).
+fn compute_nonce_coef_generic(
+    x_agg: &Projective,
+    nonce_aggs: &[Projective],
+    msg_hash: &[u8; 32]
+) -> (Fr, SecqFieldElement) {
     use ark_ec::AffineRepr;
-    
+
     let x = x_agg.into_affine();
-    let r1 = r1_agg.into_affine();
-    let r2 = r2_agg.into_affine();
-    
-    // Get coordinates as little-endian bytes and convert to secq256k1 field elements
     let x_x = bytes_to_secq_fe(&coord_to_le_bytes(&x.x().unwrap()));
     let x_y = bytes_to_secq_fe(&coord_to_le_bytes(&x.y().unwrap()));
-    let r1_x = bytes_to_secq_fe(&coord_to_le_bytes(&r1.x().unwrap()));
-    let r1_y = bytes_to_secq_fe(&coord_to_le_bytes(&r1.y().unwrap()));
-    let r2_x = bytes_to_secq_fe(&coord_to_le_bytes(&r2.x().unwrap()));
-    let r2_y = bytes_to_secq_fe(&coord_to_le_bytes(&r2.y().unwrap()));
     let msg_fe = bytes_to_secq_fe(msg_hash);
-    
-    // DEBUG: Print inputs to Poseidon sponge
-    // Compute b using Poseidon sponge (matches circuit's PoseidonSponge7)
-    let inputs = [x_x, x_y, r1_x, r1_y, r2_x, r2_y, msg_fe];
-    let b_secq = poseidon_sponge_7(&inputs);
-    
-    // Convert secq256k1 field element to secp256k1 scalar
-    // Note: These fields have the same order (they are each other's base/scalar fields)
+
+    // Build inputs: X.x, X.y, R1.x, R1.y, [R2.x, R2.y, ...], msg
+    let mut inputs = vec![x_x, x_y];
+    for r_agg in nonce_aggs {
+        let r = r_agg.into_affine();
+        inputs.push(bytes_to_secq_fe(&coord_to_le_bytes(&r.x().unwrap())));
+        inputs.push(bytes_to_secq_fe(&coord_to_le_bytes(&r.y().unwrap())));
+    }
+    inputs.push(msg_fe);
+
+    let b_secq = if inputs.len() == 7 {
+        let arr: [SecqFieldElement; 7] = inputs.try_into().unwrap();
+        poseidon_sponge_7(&arr)
+    } else {
+        poseidon_sponge_n(&inputs)
+    };
+
     let b_bytes = secq_fe_to_bytes(&b_secq);
-    Fr::from_le_bytes_mod_order(&b_bytes)
+    (Fr::from_le_bytes_mod_order(&b_bytes), b_secq)
+}
+
+/// Compute b powers in field p (secq256k1 base field = secp256k1 base field),
+/// then convert each to Fr (secp256k1 scalar field).
+///
+/// This is critical for 4-nonce: the circuit computes b^2 = b*b in its native field (p),
+/// NOT in the scalar field (q). Since p ≠ q, b^2 mod p ≠ b^2 mod q.
+/// For 2-nonce this doesn't matter (only b^0=1 and b^1=b are used).
+fn compute_b_powers(b_secq: &SecqFieldElement, nonce_count: usize) -> Vec<Fr> {
+    let mut powers = Vec::with_capacity(nonce_count);
+    let mut pow_secq = SecqFieldElement::one();
+    for _ in 0..nonce_count {
+        let pow_bytes = secq_fe_to_bytes(&pow_secq);
+        powers.push(Fr::from_le_bytes_mod_order(&pow_bytes));
+        pow_secq *= *b_secq;
+    }
+    powers
 }
 
 /// Convert a base field element to little-endian bytes
@@ -653,40 +726,34 @@ fn compute_challenge_circuit(r_prime: &Projective, x_agg: &Projective, msg_hash:
 
 fn build_public_inputs(state: &BMuSig2UserState, c_blinded: Fr) -> BMuSig2PublicInputs {
     use nizk::{ark_point_to_bytes, ark_fr_to_bytes};
-    
+
     let x_agg_affine = state.agg_pubkey.into_affine();
-    let r1_affine = state.r1_agg.into_affine();
-    let r2_affine = state.r2_agg.into_affine();
     let c0_affine = state.c0.into_affine();
     let ek_affine = state.ek.into_affine();
-    
+
+    // Convert all aggregated nonces to (x, y) byte pairs
+    let nonce_aggs: Vec<([u8; 32], [u8; 32])> = state.nonce_aggs.iter()
+        .map(|r| ark_point_to_bytes(&r.into_affine()))
+        .collect();
+
     // Compute ek^ρ for deriving the encryption blinding
     let ek_rho = (state.ek * state.rho).into_affine();
-    
-    // Get ek_rho coordinates as bytes (little-endian for field elements)
     let (ek_rho_x_bytes, ek_rho_y_bytes) = ark_point_to_bytes(&ek_rho);
-    
-    // Convert to secq256k1 field elements for Poseidon
     let ek_rho_x = bytes_to_secq_fe(&ek_rho_x_bytes);
     let ek_rho_y = bytes_to_secq_fe(&ek_rho_y_bytes);
-    
-    // Compute Poseidon hash to get blinding factors
-    // The circuit uses: msg_blind = pEx.out[2]
+
     let (_alpha, _, msg_blind) = compute_poseidon_blinding(ek_rho_x, ek_rho_y);
-    
-    // Compute message hash from witness_data (same as circuit does with SHA256)
-    // The circuit hashes witness[8] using SHA256 to get msg
+
     let msg_bytes = compute_sha256_witness(&state.witness_data);
     let msg_fe = bytes_to_secq_fe(&msg_bytes);
-    
+
     // Cmsg = msg + msg_blind (field addition in secq256k1)
     let c_msg_fe = msg_fe + msg_blind;
     let c_msg = secq_fe_to_bytes(&c_msg_fe);
-    
+
     BMuSig2PublicInputs {
         x_agg: ark_point_to_bytes(&x_agg_affine),
-        r1: ark_point_to_bytes(&r1_affine),
-        r2: ark_point_to_bytes(&r2_affine),
+        nonce_aggs,
         b: ark_fr_to_bytes(&state.nonce_coef),
         c: ark_fr_to_bytes(&c_blinded),
         c0: ark_point_to_bytes(&c0_affine),
@@ -812,7 +879,7 @@ mod tests {
         
         // Check if circuit is compiled
         let r1cs_path = std::path::Path::new(&workspace_root)
-            .join("Blind-Schnorr-Signatures/BMuSig2/build/bmusig2.r1cs");
+            .join("circom_circuits/BMuSig2_secp256k1/build/bmusig2_secp256k1.r1cs");
         if !r1cs_path.exists() {
             println!("Skipping test: circuit not compiled at {:?}", r1cs_path);
             return;

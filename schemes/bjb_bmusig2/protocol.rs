@@ -237,82 +237,91 @@ pub fn aggregate_public_keys_musig2(pks: &[EdwardsAffine]) -> EdwardsAffine {
 
 pub struct BJBMuSig2Signer {
     sk: BJBFr,
-    /// Public key (cached)
     pk: EdwardsProjective,
-    /// Nonce secrets for current session
-    r1: Option<BJBFr>,
-    r2: Option<BJBFr>,
-    /// Key aggregation coefficient for current signing set (computed per session)
+    nonces: Vec<BJBFr>,
     key_agg_coeff: Option<BN254Fr>,
+    nonce_count: usize,
 }
 
 impl BJBMuSig2Signer {
-    /// Create a new signer with random key
     pub fn new<R: Rng>(rng: &mut R) -> Self {
+        Self::new_with_nonce_count(rng, 2)
+    }
+
+    pub fn new_with_nonce_count<R: Rng>(rng: &mut R, nonce_count: usize) -> Self {
+        assert!(nonce_count == 2 || nonce_count == 4, "nonce_count must be 2 or 4");
         let sk = BJBFr::rand(rng);
         let pk = scalar_mul(&sk, &generator());
         Self {
             sk,
             pk,
-            r1: None,
-            r2: None,
+            nonces: Vec::new(),
             key_agg_coeff: None,
+            nonce_count,
         }
     }
 
-    /// Create signer from existing secret key
     pub fn from_sk(sk: BJBFr) -> Self {
+        Self::from_sk_with_nonce_count(sk, 2)
+    }
+
+    pub fn from_sk_with_nonce_count(sk: BJBFr, nonce_count: usize) -> Self {
+        assert!(nonce_count == 2 || nonce_count == 4, "nonce_count must be 2 or 4");
         let pk = scalar_mul(&sk, &generator());
         Self {
             sk,
             pk,
-            r1: None,
-            r2: None,
+            nonces: Vec::new(),
             key_agg_coeff: None,
+            nonce_count,
         }
     }
 
-    /// Get public key
+    pub fn nonce_count(&self) -> usize {
+        self.nonce_count
+    }
+
     pub fn public_key(&self) -> EdwardsAffine {
         to_affine(&self.pk)
     }
 
-    /// Set the key aggregation coefficient for this signing session
-    /// Must be called before partial_sign() with the set of all public keys
     pub fn set_key_agg_coeff(&mut self, all_pks: &[EdwardsAffine]) {
         let my_pk = self.public_key();
         self.key_agg_coeff = Some(compute_key_agg_coeff(all_pks, &my_pk));
     }
 
-    /// Generate nonces for signing round
-    pub fn generate_nonces<R: Rng>(&mut self, rng: &mut R) -> (EdwardsAffine, EdwardsAffine) {
-        let r1 = BJBFr::rand(rng);
-        let r2 = BJBFr::rand(rng);
-        
-        let r1_point = scalar_mul(&r1, &generator());
-        let r2_point = scalar_mul(&r2, &generator());
-        
-        self.r1 = Some(r1);
-        self.r2 = Some(r2);
-        
-        (to_affine(&r1_point), to_affine(&r2_point))
+    /// Generate nonces for signing round. Returns Vec of nonce public points.
+    pub fn generate_nonces<R: Rng>(&mut self, rng: &mut R) -> Vec<EdwardsAffine> {
+        self.nonces.clear();
+        let mut nonce_pubs = Vec::with_capacity(self.nonce_count);
+
+        for _ in 0..self.nonce_count {
+            let r = BJBFr::rand(rng);
+            let r_point = scalar_mul(&r, &generator());
+            self.nonces.push(r);
+            nonce_pubs.push(to_affine(&r_point));
+        }
+
+        nonce_pubs
     }
 
-    /// Compute partial signature given b and c (as BN254 field elements from hash)
-    /// Paper formula: s_i = r1_i + b * r2_i + c * a_i * x_i
+    /// Compute partial signature: s_i = Σ nonces[l] * b^l + c * a_i * x_i
     pub fn partial_sign(&self, b: &BN254Fr, c: &BN254Fr) -> BJBFr {
-        let r1 = self.r1.expect("Must generate nonces first");
-        let r2 = self.r2.expect("Must generate nonces first");
+        assert!(!self.nonces.is_empty(), "Must generate nonces first");
         let a_i = self.key_agg_coeff.expect("Must call set_key_agg_coeff first");
-        
-        // Convert b, c, a_i to BJB scalars
+
         let b_bjb = bn254_to_bjb(b);
         let c_bjb = bn254_to_bjb(c);
         let a_i_bjb = bn254_to_bjb(&a_i);
-        
-        // s_i = r1_i + b * r2_i + c * a_i * x_i (paper formula)
-        let r_eff = r1 + (b_bjb * r2);
-        r_eff + (c_bjb * a_i_bjb * self.sk)
+
+        let mut s = BJBFr::zero();
+        let mut b_pow = BJBFr::from(1u64);
+        for nonce in &self.nonces {
+            s += *nonce * b_pow;
+            b_pow *= b_bjb;
+        }
+        s += c_bjb * a_i_bjb * self.sk;
+        s
     }
 }
 
@@ -402,7 +411,7 @@ impl BJBMuSig2User {
         (to_affine(&c0), cmsg)
     }
 
-    /// Compute the nonce coefficient b = H_non(X, R1, R2, msg)
+    /// Compute the nonce coefficient b = H_non(X, R1, R2, msg) (2-nonce)
     pub fn compute_nonce_coeff(
         x: &EdwardsAffine,
         r1: &EdwardsAffine,
@@ -415,6 +424,30 @@ impl BJBMuSig2User {
             r2.x, r2.y,
             *msg,
         ])
+    }
+
+    /// Compute the nonce coefficient for any nonce count:
+    /// 2-nonce: b = PoseidonSponge7(X.x, X.y, R1.x, R1.y, R2.x, R2.y, msg)
+    /// 4-nonce: b = PoseidonSponge11(X.x, X.y, R1..R4 coords, msg)
+    pub fn compute_nonce_coeff_generic(
+        x: &EdwardsAffine,
+        nonce_aggs: &[EdwardsAffine],
+        msg: &BN254Fr,
+    ) -> BN254Fr {
+        use crate::poseidon::poseidon_sponge_n;
+
+        let mut inputs = vec![x.x, x.y];
+        for r in nonce_aggs {
+            inputs.push(r.x);
+            inputs.push(r.y);
+        }
+        inputs.push(*msg);
+
+        if inputs.len() == 7 {
+            poseidon_sponge_7(&inputs.try_into().unwrap())
+        } else {
+            poseidon_sponge_n(&inputs)
+        }
     }
 
     /// Compute blinded challenge c = H(R', X, msg) + beta
@@ -479,14 +512,33 @@ impl BJBMuSig2User {
         witness_data: &[BN254Fr],
         k_hint: &BN254Fr,
     ) -> (BJBPublicInputs, BJBWitness) {
-        assert_eq!(witness_data.len(), 8, "Witness must have 8 elements");
-        
+        self.prepare_proof_inputs_generic(
+            x, &[*r1, *r2], r, b, c, cmsg, c0, witness_data, k_hint,
+        )
+    }
+
+    /// Prepare public inputs and witness for NIZK proof (generic nonce count)
+    pub fn prepare_proof_inputs_generic(
+        &self,
+        x: &EdwardsAffine,
+        nonce_aggs: &[EdwardsAffine],
+        r: &EdwardsAffine,
+        b: &BN254Fr,
+        c: &BN254Fr,
+        cmsg: &BN254Fr,
+        c0: &EdwardsAffine,
+        witness_data: &[BN254Fr],
+        k_hint: &BN254Fr,
+    ) -> (BJBPublicInputs, BJBWitness) {
         let ek = self.encryption_key();
-        
+
+        let nonce_agg_points: Vec<BJBPoint> = nonce_aggs.iter()
+            .map(|r| BJBPoint::from_affine(r))
+            .collect();
+
         let public_inputs = BJBPublicInputs {
             x: BJBPoint::from_affine(x),
-            r1: BJBPoint::from_affine(r1),
-            r2: BJBPoint::from_affine(r2),
+            nonce_aggs: nonce_agg_points,
             r: BJBPoint::from_affine(r),
             b: *b,
             c: *c,
@@ -494,17 +546,16 @@ impl BJBMuSig2User {
             c0: BJBPoint::from_affine(c0),
             ek: BJBPoint::from_affine(&ek),
         };
-        
-        // rho needs to be converted to BN254Fr for circuit
+
         let rho = self.rho.expect("Must encrypt message first");
         let rho_bn254 = bjb_to_bn254(&rho);
-        
+
         let witness = BJBWitness {
             rho: rho_bn254,
             witness: witness_data.to_vec(),
             k_hint: *k_hint,
         };
-        
+
         (public_inputs, witness)
     }
 

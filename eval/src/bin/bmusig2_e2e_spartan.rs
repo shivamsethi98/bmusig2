@@ -10,7 +10,7 @@ use std::process::{Command, Child, Stdio};
 use std::time::Duration;
 
 use common::{BlindProtocolSigner, BlindProtocolUser, ProtocolMessage};
-use bmusig_spartan::{BMuSig2Signer, BMuSig2User, init_circuit, is_initialized, compute_msg_hash};
+use bmusig_spartan::{BMuSig2Signer, BMuSig2User, compute_msg_hash};
 // Use ONLY bmusig_spartan's ark types to avoid version conflicts
 use bmusig_spartan::ark_types::{
     Fr, Affine, Projective, Fq,
@@ -204,27 +204,27 @@ fn compute_challenge(r_prime: &Affine, x_agg: &Affine, msg_hash: &[u8; 32]) -> F
 }
 
 /// Create signers with random keys
-fn create_signer_set(num_signers: usize) -> (Vec<BMuSig2Signer>, Vec<Affine>) {
+fn create_signer_set(num_signers: usize, nonce_count: usize) -> (Vec<BMuSig2Signer>, Vec<Affine>) {
     let mut rng = OsRng;
     let g = circuit_generator();
-    
+
     let sks: Vec<Fr> = (0..num_signers)
         .map(|_| Fr::rand(&mut rng))
         .collect();
-    
+
     let pks: Vec<Affine> = sks.iter()
         .map(|sk| (g * sk).into_affine())
         .collect();
-    
+
     let mut signers: Vec<BMuSig2Signer> = sks.iter()
-        .map(|sk| BMuSig2Signer::new(*sk))
+        .map(|sk| BMuSig2Signer::new_with_nonce_count(*sk, nonce_count))
         .collect();
-    
+
     // Set key aggregation coefficients
     for signer in &mut signers {
         signer.set_key_agg_coef(&pks);
     }
-    
+
     (signers, pks)
 }
 
@@ -232,7 +232,7 @@ fn create_signer_set(num_signers: usize) -> (Vec<BMuSig2Signer>, Vec<Affine>) {
 async fn main() -> anyhow::Result<()> {
     println!("🧪 BMuSig2 (Spartan) End-to-End On-Chain Verification Test\n");
     
-    // Parse arguments: [num_signers] [trials]
+    // Parse arguments: [num_signers] [trials] [nonces]
     let args: Vec<String> = std::env::args().collect();
     let num_signers: usize = if args.len() > 1 {
         args[1].parse().unwrap_or(10)
@@ -244,8 +244,14 @@ async fn main() -> anyhow::Result<()> {
     } else {
         1
     };
-    
-    println!("Configuration: {} signers, {} trials", num_signers, trials);
+    let nonce_count: usize = if args.len() > 3 {
+        args[3].parse().unwrap_or(2)
+    } else {
+        2
+    };
+    assert!(nonce_count == 2 || nonce_count == 4, "nonce_count must be 2 or 4");
+
+    println!("Configuration: {} signers, {} trials, {} nonces", num_signers, trials, nonce_count);
     
     // Get workspace root for circuit files (this is the repo root)
     let workspace_root = std::env::current_dir()?
@@ -256,8 +262,9 @@ async fn main() -> anyhow::Result<()> {
     println!("⚡ Step 0: Initializing Spartan circuit (one-time)...");
     let init_start: std::time::Instant = std::time::Instant::now();
     
-    if !is_initialized() {
-        init_circuit(&workspace_root).map_err(|e| anyhow::anyhow!("Circuit init failed: {}", e))?;
+    if !bmusig_spartan::is_initialized_for(nonce_count) {
+        bmusig_spartan::init_circuit_with_nonce_count(&workspace_root, nonce_count)
+            .map_err(|e| anyhow::anyhow!("Circuit init failed: {}", e))?;
     }
     let init_time = init_start.elapsed();
     println!("   Circuit initialized in {:?}", init_time);
@@ -284,7 +291,7 @@ async fn main() -> anyhow::Result<()> {
         }
         
         // Create signers
-        let (mut signers, pubkeys) = create_signer_set(num_signers);
+        let (mut signers, pubkeys) = create_signer_set(num_signers, nonce_count);
         if trial == 0 {
             println!("   Created {} signers", num_signers);
         }
@@ -294,7 +301,7 @@ async fn main() -> anyhow::Result<()> {
         let x_agg_affine = x_agg.into_affine();
         
         // Create user
-        let mut user = BMuSig2User::with_workspace(pubkeys.clone(), message.to_vec(), workspace_root.clone());
+        let mut user = BMuSig2User::with_workspace_and_nonce_count(pubkeys.clone(), message.to_vec(), workspace_root.clone(), nonce_count);
         
         // Run protocol
         let mut responses: Vec<ProtocolMessage> = Vec::new();

@@ -44,8 +44,14 @@ async fn main() {
     } else {
         1
     };
-    
-    println!("Configuration: {} signers, {} trials", num_signers, trials);
+    let nonce_count: usize = if args.len() > 3 {
+        args[3].parse().unwrap_or(2)
+    } else {
+        2
+    };
+    assert!(nonce_count == 2 || nonce_count == 4, "nonce_count must be 2 or 4");
+
+    println!("Configuration: {} signers, {} trials, {} nonces", num_signers, trials, nonce_count);
 
     // Base path for circuit files - adjusted for eval crate location
     let base_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
@@ -53,9 +59,9 @@ async fn main() {
     let mut rng = test_rng();
 
     // 1. Setup - Initialize circuit
-    println!("\n📋 Initializing Groth16 circuit...");
-    if !nizk::is_initialized() {
-        nizk::init_circuit(&base_path).expect("Failed to initialize circuit");
+    println!("\n📋 Initializing Groth16 circuit ({}-nonce)...", nonce_count);
+    if !nizk::is_initialized_for(nonce_count) {
+        nizk::init_circuit_with_nonce_count(&base_path, nonce_count).expect("Failed to initialize circuit");
     }
 
 
@@ -74,7 +80,7 @@ async fn main() {
 
         // 2. Key Generation
         let mut signers: Vec<BJBMuSig2Signer> = (0..num_signers)
-            .map(|_| BJBMuSig2Signer::new(&mut rng))
+            .map(|_| BJBMuSig2Signer::new_with_nonce_count(&mut rng, nonce_count))
             .collect();
         let public_keys: Vec<_> = signers.iter().map(|s| s.public_key()).collect();
         let x_agg = aggregate_public_keys(&public_keys);
@@ -85,39 +91,48 @@ async fn main() {
         let issuance_start = Instant::now();
 
         // Round 1: Signers generate nonces
-        let nonces: Vec<_> = signers.iter_mut()
+        let all_nonces: Vec<Vec<_>> = signers.iter_mut()
             .map(|s| s.generate_nonces(&mut rng))
             .collect();
 
-        let r1s: Vec<_> = nonces.iter().map(|(r1, _)| *r1).collect();
-        let r2s: Vec<_> = nonces.iter().map(|(_, r2)| *r2).collect();
-        let r1_agg = aggregate_nonces(&r1s);
-        let r2_agg = aggregate_nonces(&r2s);
+        // Aggregate nonces per index
+        let mut nonce_aggs: Vec<_> = Vec::with_capacity(nonce_count);
+        for l in 0..nonce_count {
+            let nonces_l: Vec<_> = all_nonces.iter().map(|n| n[l]).collect();
+            nonce_aggs.push(aggregate_nonces(&nonces_l));
+        }
 
         // Message & Witness
         let witness_data: Vec<BN254Fr> = vec![BN254Fr::from(12345u64)];
         let hasher = PoseidonHasher::new();
         let msg = hasher.hash(&witness_data);
 
-        // User computations (Init: generates C0 internally)
+        // User computations
         let (c0, cmsg) = user.encrypt_message(&mut rng, &msg);
-        let b = BJBMuSig2User::compute_nonce_coeff(&x_agg, &r1_agg, &r2_agg, &msg);
-        
-        // Effective R calculation for circuit input
+        let b = BJBMuSig2User::compute_nonce_coeff_generic(&x_agg, &nonce_aggs, &msg);
+
+        // Effective R calculation: R = Σ R_l * b^l
         let b_bjb = bn254_to_bjb(&b);
-        let r1_proj = EdwardsProjective::from(circ_to_ark(&r1_agg));
-        let r2_proj = EdwardsProjective::from(circ_to_ark(&r2_agg));
-        let b_r2 = scalar_mul(&b_bjb, &r2_proj);
-        let r_eff = point_add(&r1_proj, &b_r2);
+        let mut r_eff = EdwardsProjective::from(circ_to_ark(&nonce_aggs[0]));
+        let mut b_pow = b_bjb;
+        for l in 1..nonce_count {
+            let r_proj = EdwardsProjective::from(circ_to_ark(&nonce_aggs[l]));
+            let b_r = scalar_mul(&b_pow, &r_proj);
+            r_eff = point_add(&r_eff, &b_r);
+            b_pow *= b_bjb;
+        }
         let r_eff_affine = to_affine(&r_eff);
-        
+
         let (c, k_hint) = user.compute_blinded_challenge_with_hint(&x_agg, &r_eff_affine, &msg);
 
         // Proof Generation
+        let nonce_agg_points: Vec<BJBPoint> = nonce_aggs.iter()
+            .map(|r| BJBPoint::from_affine(r))
+            .collect();
+
         let public_inputs = BJBPublicInputs {
             x: BJBPoint::from_affine(&x_agg),
-            r1: BJBPoint::from_affine(&r1_agg),
-            r2: BJBPoint::from_affine(&r2_agg),
+            nonce_aggs: nonce_agg_points,
             r: BJBPoint::from_affine(&r_eff_affine),
             b,
             c,
@@ -145,7 +160,9 @@ async fn main() {
         for signer in signers.iter_mut() {
             signer.set_key_agg_coeff(&public_keys);
             
-            let (valid, verify_metrics) = nizk::verify(&circuit_inputs, &proof).expect("Verify failed");
+            let (valid, verify_metrics) =
+                nizk::verify_with_nonce_count(&circuit_inputs, &proof, nonce_count)
+                    .expect("Verify failed");
             total_proof_ver += verify_metrics.groth16_verify_time;
             last_verify_metrics = Some(verify_metrics);
             assert!(valid, "Signer proof verification failed");
