@@ -160,7 +160,9 @@ async fn main() {
         for signer in signers.iter_mut() {
             signer.set_key_agg_coeff(&public_keys);
             
-            let (valid, verify_metrics) = nizk::verify(&circuit_inputs, &proof).expect("Verify failed");
+            let (valid, verify_metrics) =
+                nizk::verify_with_nonce_count(&circuit_inputs, &proof, nonce_count)
+                    .expect("Verify failed");
             total_proof_ver += verify_metrics.groth16_verify_time;
             last_verify_metrics = Some(verify_metrics);
             assert!(valid, "Signer proof verification failed");

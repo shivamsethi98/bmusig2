@@ -447,8 +447,10 @@ mod tests {
         // tests the API
         let public_inputs = BJBPublicInputs {
             x: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
-            r1: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
-            r2: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
+            nonce_aggs: vec![
+                BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
+                BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
+            ],
             r: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
             b: Fr::rand(&mut rng),
             c: Fr::rand(&mut rng),
