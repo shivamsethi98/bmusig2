@@ -879,7 +879,7 @@ mod tests {
         
         // Check if circuit is compiled
         let r1cs_path = std::path::Path::new(&workspace_root)
-            .join("Blind-Schnorr-Signatures/BMuSig2/build/bmusig2.r1cs");
+            .join("circom_circuits/BMuSig2_secp256k1/build/bmusig2_secp256k1.r1cs");
         if !r1cs_path.exists() {
             println!("Skipping test: circuit not compiled at {:?}", r1cs_path);
             return;
