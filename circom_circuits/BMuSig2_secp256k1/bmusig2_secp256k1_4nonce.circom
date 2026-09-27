@@ -1,11 +1,12 @@
 // BMuSig2: 4-Nonce Blind Multi-Signature NIZK Circuit
 //
-// This circuit proves the 4-nonce BMuSig2 relation:
+// This circuit proves the 4-nonce BMuSig2 relation (ePrint 2026/1888):
 //   π = NIZK{(m, ρ, witness[n]):
-//       b = H_non(X, R1, R2, R3, R4, m)     // Nonce coefficient correctly computed
-//     ∧ C₀ = g^ρ                             // Knowledge of encryption randomness
-//     ∧ Cmsg = m + H(ek^ρ)[2]               // Message encrypted correctly
-//     ∧ c = H(X, R', m) + β mod q           // Challenge binding
+//       C₀ = g^ρ                                   // Knowledge of encryption randomness
+//     ∧ (α, β, κ) = Poseidon(ek^ρ), γ = Poseidon_1(ek^ρ)  // DHIES key derivation
+//     ∧ Cmsg = m + κ                               // Message encrypted correctly
+//     ∧ b = H_non(X, R1, R2, R3, R4, m) + γ mod q  // Masked nonce coefficient
+//     ∧ c = H(X, R', m) + β mod q                  // Challenge binding
 //   }
 //
 // Key difference from 2-nonce: 4 aggregate nonces, R = R1 + b·R2 + b²·R3 + b³·R4
@@ -146,7 +147,7 @@ template BMuSig2_4Nonce(n) {
     hashB.in[9] <== R4[1];
     hashB.in[10] <== msg;
 
-    b === hashB.out;
+    // b is checked against the masked value after gamma is derived (Step 5).
 
     // ========================================================================
     // STEP 3: Compute R = R1 + b·R2 + b²·R3 + b³·R4
@@ -223,10 +224,26 @@ template BMuSig2_4Nonce(n) {
     pEx.inputs[1] <== ek_rho.outY;
 
     var alpha = pEx.out[0];
-    var beta = pEx.out[2];
+    var beta = pEx.out[1];  // distinct from msg_blind; reusing out[2] links sessions
     var msg_blind = pEx.out[2];
 
     Cmsg === msg + msg_blind;
+
+    // Nonce-coefficient mask gamma, derived from the same DHIES shared secret
+    // under a separate domain (initialState = 1), so it is independent of
+    // alpha, beta and msg_blind.
+    component pExGamma = PoseidonEx(2, 3);
+    pExGamma.initialState <== 1;
+    pExGamma.inputs[0] <== ek_rho.outX;
+    pExGamma.inputs[1] <== ek_rho.outY;
+    var gamma = pExGamma.out[0];
+
+    // Masked nonce coefficient: b = H_non(X, R_1..R_nu, m) + gamma mod q.
+    // Revealing an unmasked b lets signers link sessions once m is public.
+    component addModqB = add_mod_q(64, 4);
+    addModqB.a <== hashB.out;
+    addModqB.b <== gamma;
+    b === addModqB.c;
 
     // ========================================================================
     // STEP 6: Compute blinded nonce R' = R + alpha*G + beta*X
@@ -310,6 +327,14 @@ template SplitIntoChunks(bits, chunks) {
         sum = sum + out[i] * (1 << (bits * i));
     }
     in === sum;
+
+    // Range-check every limb; otherwise non-canonical limbs can change the
+    // result of the big-integer arithmetic that consumes them.
+    component limbBits[chunks];
+    for (var i = 0; i < chunks; i++) {
+        limbBits[i] = Num2Bits(bits);
+        limbBits[i].in <== out[i];
+    }
 }
 
 template add_mod_q(n, k) {
@@ -412,7 +437,7 @@ template BigAddModP(n, k) {
     }
 
     for (var idx = 0; idx < k; idx++) {
-        out[idx] <-- 1 * (big_add.out[idx] * (1 - lt.out) + big_sub.out[idx] * lt.out);
+        out[idx] <== big_add.out[idx] + lt.out * (big_sub.out[idx] - big_add.out[idx]);
     }
 }
 

@@ -123,6 +123,31 @@ template Kay() {
     signal slo <-- s & (2 ** (128) - 1);
     signal shi <-- s >> 128;
 
+    // Bind the limbs to s. Without these constraints the prover could pick
+    // (slo, shi) freely and multiply by a scalar of its choosing
+    // (yAudit spartan-ecdsa report, finding High #3).
+    component sloBits = Num2Bits(128);
+    sloBits.in <== slo;
+    component shiBits = Num2Bits(128);
+    shiBits.in <== shi;
+    s === slo + shi * (2 ** 128);
+
+    // Canonical decomposition: (shi, slo) < p, so s + p cannot alias as s.
+    var p = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f;
+    var plo = p & ((2 ** 128) - 1);
+    var phi = p >> 128;
+    component shiLtPhi = LessThan(128);
+    shiLtPhi.in[0] <== shi;
+    shiLtPhi.in[1] <== phi;
+    component shiEqPhi = IsEqual();
+    shiEqPhi.in[0] <== shi;
+    shiEqPhi.in[1] <== phi;
+    component sloLtPlo = LessThan(128);
+    sloLtPlo.in[0] <== slo;
+    sloLtPlo.in[1] <== plo;
+    signal canonHi <== shiEqPhi.out * sloLtPlo.out;
+    shiLtPhi.out + canonHi === 1;
+
     // Get carry bit of (slo + tQlo)
 
     component inBits = Num2Bits(128 + 1);

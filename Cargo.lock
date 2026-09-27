@@ -652,6 +652,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 1.0.39",
  "tokio",
 ]

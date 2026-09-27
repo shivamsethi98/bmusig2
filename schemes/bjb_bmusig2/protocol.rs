@@ -16,13 +16,13 @@ pub type BN254Fr = ark_bn254::Fr;
 pub type BJBFr = ark_ed_on_bn254::Fr;
 
 use ark_ed_on_bn254::{EdwardsAffine, EdwardsProjective};
-use ark_ec::CurveGroup;
+use ark_ec::{AffineRepr, CurveGroup};
 use ark_ff::{UniformRand, PrimeField, BigInteger};
 use ark_std::Zero;
 use rand::Rng;
 
 use crate::poseidon::{PoseidonHasher, PoseidonEx, poseidon_sponge_7};
-use crate::nizk::{BJBPoint, BJBPublicInputs, BJBWitness};
+use crate::nizk::{BJBPoint, BJBProof, BJBPublicInputs, BJBWitness};
 
 
 // ============================================================================
@@ -235,11 +235,39 @@ pub fn aggregate_public_keys_musig2(pks: &[EdwardsAffine]) -> EdwardsAffine {
 }
 
 
+/// Domain tag for deriving the DHIES encryption key.
+const EK_NUMS_TAG: &[u8] = b"BMuSig2/babyjubjub/encryption-key";
+
+/// Nothing-up-my-sleeve encryption key `ek` (circomlib form), derived by
+/// hashing to the curve (try-and-increment on SHA256(tag || counter), then
+/// clearing the cofactor). Nobody knows dk = log(ek), which blindness needs:
+/// anyone holding dk could decrypt the user's round-1 ciphertext.
+pub fn nums_encryption_key() -> EdwardsAffine {
+    use sha2::{Digest, Sha256};
+    for counter in 0u32.. {
+        let mut hasher = Sha256::new();
+        hasher.update(EK_NUMS_TAG);
+        hasher.update(counter.to_le_bytes());
+        let y = BN254Fr::from_be_bytes_mod_order(&hasher.finalize());
+        if let Some(point) = EdwardsAffine::get_point_from_y_unchecked(y, false) {
+            let point = point.mul_by_cofactor_to_group();
+            if !point.is_zero() {
+                return to_affine(&point);
+            }
+        }
+    }
+    unreachable!("try-and-increment always finds a point")
+}
+
 pub struct BJBMuSig2Signer {
     sk: BJBFr,
     pk: EdwardsProjective,
     nonces: Vec<BJBFr>,
     key_agg_coeff: Option<BN254Fr>,
+    /// Aggregate key X computed locally from the signer set (circomlib form).
+    agg_pk: Option<EdwardsAffine>,
+    /// Round-1 commitment C = (C0, Cmsg), received before nonces are sent.
+    commitment: Option<(EdwardsAffine, BN254Fr)>,
     nonce_count: usize,
 }
 
@@ -257,6 +285,8 @@ impl BJBMuSig2Signer {
             pk,
             nonces: Vec::new(),
             key_agg_coeff: None,
+            agg_pk: None,
+            commitment: None,
             nonce_count,
         }
     }
@@ -273,6 +303,8 @@ impl BJBMuSig2Signer {
             pk,
             nonces: Vec::new(),
             key_agg_coeff: None,
+            agg_pk: None,
+            commitment: None,
             nonce_count,
         }
     }
@@ -288,10 +320,80 @@ impl BJBMuSig2Signer {
     pub fn set_key_agg_coeff(&mut self, all_pks: &[EdwardsAffine]) {
         let my_pk = self.public_key();
         self.key_agg_coeff = Some(compute_key_agg_coeff(all_pks, &my_pk));
+        self.agg_pk = Some(aggregate_public_keys_musig2(all_pks));
+    }
+
+    /// Round 1: store the user's commitment C = (C0, Cmsg) and only then
+    /// return fresh nonces. Committing to (m, alpha, beta, gamma) before seeing
+    /// nonces is what stops the user from choosing them adaptively (ROS).
+    pub fn open_session<R: Rng>(
+        &mut self,
+        rng: &mut R,
+        c0: &EdwardsAffine,
+        cmsg: &BN254Fr,
+    ) -> Vec<EdwardsAffine> {
+        self.commitment = Some((*c0, *cmsg));
+        self.generate_nonces(rng)
+    }
+
+    /// Round 2: check the statement against this signer's own view, verify
+    /// the proof, and sign with the (b, c) taken from the verified statement.
+    /// Each session yields at most one partial signature.
+    pub fn verify_and_sign(
+        &mut self,
+        public_inputs: &BJBPublicInputs,
+        proof: &BJBProof,
+    ) -> Result<BJBFr, String> {
+        if self.nonces.is_empty() {
+            return Err("No open signing session".into());
+        }
+        let (c0, cmsg) = self.commitment.ok_or("No commitment received in round 1")?;
+        let agg_pk = self.agg_pk.ok_or("Aggregate key not set (call set_key_agg_coeff)")?;
+
+        if public_inputs.x != BJBPoint::from_affine(&agg_pk) {
+            return Err("Statement aggregate key does not match the signer set".into());
+        }
+        if public_inputs.ek != BJBPoint::from_affine(&nums_encryption_key()) {
+            return Err("Statement encryption key is not the NUMS key".into());
+        }
+        if public_inputs.c0 != BJBPoint::from_affine(&c0) || public_inputs.cmsg != cmsg {
+            return Err("Commitment C in proof does not match round-1 commitment".into());
+        }
+        if public_inputs.nonce_count() != self.nonce_count {
+            return Err("Wrong number of aggregate nonces".into());
+        }
+
+        // The circuit takes R as a public input, so the signer recomputes
+        // R = Σ R_l · b^(l-1) itself rather than trusting the user's value.
+        let b_bjb = bn254_to_bjb(&public_inputs.b);
+        let mut r_eff = EdwardsProjective::zero();
+        let mut b_pow = BJBFr::from(1u64);
+        for nonce in &public_inputs.nonce_aggs {
+            let point = circ_to_ark(&EdwardsAffine::new_unchecked(nonce.x, nonce.y));
+            if !point.is_on_curve() || !point.is_in_correct_subgroup_assuming_on_curve() {
+                return Err("Aggregate nonce is not a valid subgroup point".into());
+            }
+            r_eff += scalar_mul(&b_pow, &EdwardsProjective::from(point));
+            b_pow *= b_bjb;
+        }
+        if public_inputs.r != BJBPoint::from_affine(&to_affine(&r_eff)) {
+            return Err("Statement R does not equal R1 + b*R2 (+ ...)".into());
+        }
+
+        let (valid, _) = crate::nizk::verify_with_nonce_count(&public_inputs.to_vec(), proof, self.nonce_count)
+            .map_err(|e| format!("Proof verification error: {}", e))?;
+        if !valid {
+            return Err("NIZK proof verification FAILED - rejecting signing request".into());
+        }
+
+        let s_i = self.partial_sign(&public_inputs.b, &public_inputs.c);
+        self.nonces.clear();
+        self.commitment = None;
+        Ok(s_i)
     }
 
     /// Generate nonces for signing round. Returns Vec of nonce public points.
-    pub fn generate_nonces<R: Rng>(&mut self, rng: &mut R) -> Vec<EdwardsAffine> {
+    fn generate_nonces<R: Rng>(&mut self, rng: &mut R) -> Vec<EdwardsAffine> {
         self.nonces.clear();
         let mut nonce_pubs = Vec::with_capacity(self.nonce_count);
 
@@ -306,7 +408,7 @@ impl BJBMuSig2Signer {
     }
 
     /// Compute partial signature: s_i = Σ nonces[l] * b^l + c * a_i * x_i
-    pub fn partial_sign(&self, b: &BN254Fr, c: &BN254Fr) -> BJBFr {
+    fn partial_sign(&self, b: &BN254Fr, c: &BN254Fr) -> BJBFr {
         assert!(!self.nonces.is_empty(), "Must generate nonces first");
         let a_i = self.key_agg_coeff.expect("Must call set_key_agg_coeff first");
 
@@ -329,10 +431,7 @@ impl BJBMuSig2Signer {
 
 /// The party requesting blind signatures
 pub struct BJBMuSig2User {
-    /// Decryption key (BJB scalar) - future use
-    #[allow(dead_code)]
-    dk: BJBFr,
-    /// Encryption key (public)
+    /// Encryption key (public NUMS point; nobody knows its dlog)
     ek: EdwardsProjective,
     /// Encryption randomness
     rho: Option<BJBFr>,
@@ -340,19 +439,20 @@ pub struct BJBMuSig2User {
     alpha: Option<BN254Fr>,
     beta: Option<BN254Fr>,
     msg_blind: Option<BN254Fr>,
+    /// Mask for the nonce coefficient b
+    gamma: Option<BN254Fr>,
 }
 
 impl BJBMuSig2User {
-    pub fn new<R: Rng>(rng: &mut R) -> Self {
-        let dk = BJBFr::rand(rng);
-        let ek = scalar_mul(&dk, &generator());
+    pub fn new<R: Rng>(_rng: &mut R) -> Self {
+        let ek = EdwardsProjective::from(circ_to_ark(&nums_encryption_key()));
         Self {
-            dk,
             ek,
             rho: None,
             alpha: None,
             beta: None,
             msg_blind: None,
+            gamma: None,
         }
     }
 
@@ -400,10 +500,13 @@ impl BJBMuSig2User {
         let alpha = state[0];
         let beta = state[1];      // out[1] for beta (like reference circuits)
         let msg_blind = state[2]; // out[2] for msg_blind
+        // gamma: separate domain (initialState = 1), matching the circuit
+        let gamma = poseidon_ex.hash_2_3_with_initial_state(&s_affine.x, &s_affine.y, &BN254Fr::from(1u64))[0];
         
         self.alpha = Some(alpha);
         self.beta = Some(beta);
         self.msg_blind = Some(msg_blind);
+        self.gamma = Some(gamma);
         
         // Encrypted message: Cmsg = msg + msg_blind
         let cmsg = *msg + msg_blind;
@@ -411,7 +514,15 @@ impl BJBMuSig2User {
         (to_affine(&c0), cmsg)
     }
 
-    /// Compute the nonce coefficient b = H_non(X, R1, R2, msg) (2-nonce)
+    /// Mask the nonce coefficient: b = H_non + gamma mod q, together with the
+    /// quotient hint kb_hint the circuit uses to check the reduction.
+    /// Sending an unmasked b lets signers link sessions once m is public.
+    pub fn mask_nonce_coeff(&self, h_non: &BN254Fr) -> (BN254Fr, BN254Fr) {
+        let gamma = self.gamma.expect("Must encrypt message first");
+        (add_mod_bjb_order(h_non, &gamma), compute_k_hint(h_non, &gamma))
+    }
+
+    /// Compute the unmasked nonce hash H_non(X, R1, R2, msg) (2-nonce)
     pub fn compute_nonce_coeff(
         x: &EdwardsAffine,
         r1: &EdwardsAffine,
@@ -426,7 +537,8 @@ impl BJBMuSig2User {
         ])
     }
 
-    /// Compute the nonce coefficient for any nonce count:
+    /// Compute the unmasked nonce hash for any nonce count (mask it with
+    /// `mask_nonce_coeff` before sending):
     /// 2-nonce: b = PoseidonSponge7(X.x, X.y, R1.x, R1.y, R2.x, R2.y, msg)
     /// 4-nonce: b = PoseidonSponge11(X.x, X.y, R1..R4 coords, msg)
     pub fn compute_nonce_coeff_generic(
@@ -511,9 +623,10 @@ impl BJBMuSig2User {
         c0: &EdwardsAffine,
         witness_data: &[BN254Fr],
         k_hint: &BN254Fr,
+        kb_hint: &BN254Fr,
     ) -> (BJBPublicInputs, BJBWitness) {
         self.prepare_proof_inputs_generic(
-            x, &[*r1, *r2], r, b, c, cmsg, c0, witness_data, k_hint,
+            x, &[*r1, *r2], r, b, c, cmsg, c0, witness_data, k_hint, kb_hint,
         )
     }
 
@@ -529,6 +642,7 @@ impl BJBMuSig2User {
         c0: &EdwardsAffine,
         witness_data: &[BN254Fr],
         k_hint: &BN254Fr,
+        kb_hint: &BN254Fr,
     ) -> (BJBPublicInputs, BJBWitness) {
         let ek = self.encryption_key();
 
@@ -554,6 +668,7 @@ impl BJBMuSig2User {
             rho: rho_bn254,
             witness: witness_data.to_vec(),
             k_hint: *k_hint,
+            kb_hint: *kb_hint,
         };
 
         (public_inputs, witness)
@@ -688,5 +803,89 @@ mod tests {
         
         println!("C0: ({:?}, {:?})", c0.x, c0.y);
         println!("Cmsg: {:?}", cmsg);
+    }
+
+    /// One signer (2-of-2 set), a committed session and a statement that is
+    /// consistent with everything the signer knows. No proving.
+    fn open_session() -> (BJBMuSig2Signer, BJBPublicInputs) {
+        let mut rng = test_rng();
+        let mut signer = BJBMuSig2Signer::new(&mut rng);
+        let other = BJBMuSig2Signer::new(&mut rng);
+        let pks = vec![signer.public_key(), other.public_key()];
+        signer.set_key_agg_coeff(&pks);
+
+        let mut user = BJBMuSig2User::new(&mut rng);
+        let (c0, cmsg) = user.encrypt_message(&mut rng, &BN254Fr::from(42u64));
+        let nonces = signer.open_session(&mut rng, &c0, &cmsg);
+
+        let b = BN254Fr::from(7u64);
+        let r = point_add(
+            &EdwardsProjective::from(circ_to_ark(&nonces[0])),
+            &scalar_mul(&bn254_to_bjb(&b), &EdwardsProjective::from(circ_to_ark(&nonces[1]))),
+        );
+        let statement = BJBPublicInputs {
+            x: BJBPoint::from_affine(&aggregate_public_keys(&pks)),
+            nonce_aggs: nonces.iter().map(BJBPoint::from_affine).collect(),
+            r: BJBPoint::from_affine(&to_affine(&r)),
+            b,
+            c: BN254Fr::from(9u64),
+            cmsg,
+            c0: BJBPoint::from_affine(&c0),
+            ek: BJBPoint::from_affine(&nums_encryption_key()),
+        };
+        (signer, statement)
+    }
+
+    fn dummy_proof() -> BJBProof {
+        use ark_bn254::{G1Affine, G2Affine};
+        BJBProof {
+            proof: ark_groth16::Proof { a: G1Affine::generator(), b: G2Affine::generator(), c: G1Affine::generator() },
+        }
+    }
+
+    fn assert_rejected(tamper: impl Fn(&mut BJBPublicInputs), expected: &str) {
+        let (mut signer, mut statement) = open_session();
+        tamper(&mut statement);
+        let err = signer.verify_and_sign(&statement, &dummy_proof()).unwrap_err();
+        assert!(err.contains(expected), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_signer_binds_statement() {
+        assert_rejected(|s| s.x.x += BN254Fr::from(1u64), "aggregate key");
+        assert_rejected(|s| s.ek = BJBPoint::from_affine(&to_affine(&generator())), "NUMS");
+        assert_rejected(|s| s.cmsg += BN254Fr::from(1u64), "Commitment");
+        assert_rejected(|s| s.r = s.nonce_aggs[0].clone(), "Statement R");
+        assert_rejected(|s| s.nonce_aggs.truncate(1), "number of aggregate nonces");
+    }
+
+    #[test]
+    fn test_signer_requires_open_session() {
+        let (mut signer, statement) = open_session();
+        signer.nonces.clear();
+        assert!(signer.verify_and_sign(&statement, &dummy_proof()).unwrap_err().contains("No open signing session"));
+    }
+
+    #[test]
+    fn test_nums_key_and_gamma() {
+        let ek = nums_encryption_key();
+        let ek_ark = circ_to_ark(&ek);
+        assert!(ek_ark.is_on_curve() && ek_ark.is_in_correct_subgroup_assuming_on_curve());
+        assert_eq!(ek, nums_encryption_key());
+
+        let mut rng = test_rng();
+        let mut user = BJBMuSig2User::new(&mut rng);
+        user.encrypt_message(&mut rng, &BN254Fr::from(42u64));
+        let (alpha, beta, kappa, gamma) = (user.alpha.unwrap(), user.beta.unwrap(), user.msg_blind.unwrap(), user.gamma.unwrap());
+        let all = [alpha, beta, kappa, gamma];
+        for i in 0..4 {
+            for j in i + 1..4 {
+                assert_ne!(all[i], all[j], "KDF outputs {i} and {j} coincide");
+            }
+        }
+        let h_non = BN254Fr::from(1234u64);
+        let (b, _) = user.mask_nonce_coeff(&h_non);
+        assert_eq!(b, add_mod_bjb_order(&h_non, &gamma));
+        assert_ne!(b, h_non);
     }
 }

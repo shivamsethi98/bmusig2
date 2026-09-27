@@ -4,7 +4,8 @@ use crate::nizk::{self, BMuSig2Proof, BMuSig2PublicInputs, BMuSig2Witness, ark_p
 use crate::helpers::*;
 
 use ark_secp256k1::{Affine, Fr, Projective};
-use ark_ff::{PrimeField, UniformRand};
+use ark_ff::{BigInteger, PrimeField, UniformRand};
+use ark_serialize::CanonicalDeserialize;
 use ark_ec::{AffineRepr, CurveGroup};
 use ark_std::Zero;
 use sha2::{Digest, Sha256};
@@ -28,7 +29,10 @@ pub struct BMuSig2Signer {
     pub secret_key: Fr,
     pub public_key: Affine,
     pub key_agg_coef: Fr,
-    pub commitment: Option<Projective>,
+    /// Aggregate key X computed locally from the signer set.
+    agg_pubkey: Option<Affine>,
+    /// Round-1 commitment C = (C0, Cmsg), received before nonces are sent.
+    commitment: Option<(Affine, [u8; 32])>,
     session: Option<BMuSig2SignerSession>,
     last_proof_ver_time: Option<std::time::Duration>,
     nonce_count: usize,
@@ -47,6 +51,7 @@ impl BMuSig2Signer {
             secret_key,
             public_key,
             key_agg_coef: Fr::from(1u64),
+            agg_pubkey: None,
             commitment: None,
             session: None,
             last_proof_ver_time: None,
@@ -67,6 +72,7 @@ impl BMuSig2Signer {
     /// Set the key aggregation coefficient (called after all pubkeys known)
     pub fn set_key_agg_coef(&mut self, all_pubkeys: &[Affine]) {
         self.key_agg_coef = compute_key_agg_coef(all_pubkeys, &self.public_key);
+        self.agg_pubkey = Some(aggregate_pubkeys(all_pubkeys).into_affine());
     }
 
     /// Generate fresh nonces for a new session
@@ -106,6 +112,35 @@ impl BMuSig2Signer {
         s += c * self.key_agg_coef * self.secret_key;
         s
     }
+
+    /// Check the user's statement θ against this signer's own view and return
+    /// the (b, c) to sign with, taken from θ itself.
+    fn check_statement(&self, public_inputs: &BMuSig2PublicInputs) -> Result<(Fr, Fr), String> {
+        if self.session.is_none() {
+            return Err("No open signing session".into());
+        }
+        let (c0, cmsg) = self.commitment.as_ref().ok_or("No commitment received in Init")?;
+        let agg_pubkey = self.agg_pubkey.as_ref().ok_or("Aggregate key not set (call set_key_agg_coef)")?;
+
+        if public_inputs.x_agg != ark_point_to_bytes(agg_pubkey) {
+            return Err("Statement aggregate key does not match the signer set".into());
+        }
+        if public_inputs.ek != ark_point_to_bytes(&nums_encryption_key()) {
+            return Err("Statement encryption key is not the NUMS key".into());
+        }
+        if public_inputs.c0 != ark_point_to_bytes(c0) || public_inputs.c_msg != *cmsg {
+            return Err("Commitment C in proof does not match Init commitment".into());
+        }
+        if public_inputs.nonce_aggs.len() != self.nonce_count {
+            return Err("Wrong number of aggregate nonces".into());
+        }
+        for (x, y) in &public_inputs.nonce_aggs {
+            point_from_le_bytes(x, y).ok_or("Aggregate nonce is not a valid curve point")?;
+        }
+        let b = fr_from_le_bytes_canonical(&public_inputs.b).ok_or("b is not a canonical scalar")?;
+        let c = fr_from_le_bytes_canonical(&public_inputs.c).ok_or("c is not a canonical scalar")?;
+        Ok((b, c))
+    }
 }
 
 impl BlindProtocolSigner for BMuSig2Signer {
@@ -114,9 +149,16 @@ impl BlindProtocolSigner for BMuSig2Signer {
             // Round 1: User sends Init with commitment
             // Signer responds with nonces (R1, R2)
             ProtocolMessage::Init(commitment_bytes) => {
-                if !commitment_bytes.is_empty() {
-                    self.commitment = Some(ark_from_bytes(&commitment_bytes));
+                // C = (C0, Cmsg) must arrive before this signer reveals nonces:
+                // committing to (m, alpha, beta, gamma) up front is what stops
+                // the user from choosing them adaptively (ROS).
+                if commitment_bytes.len() != 33 + 32 {
+                    return Err("Init must carry the commitment C = (C0, Cmsg)".into());
                 }
+                let c0: Affine = Affine::deserialize_compressed(&commitment_bytes[..33])
+                    .map_err(|e| format!("Invalid commitment C0: {}", e))?;
+                let cmsg: [u8; 32] = commitment_bytes[33..].try_into().unwrap();
+                self.commitment = Some((c0, cmsg));
 
                 self.generate_nonces();
                 let session = self.session.as_ref().unwrap();
@@ -135,70 +177,40 @@ impl BlindProtocolSigner for BMuSig2Signer {
             // Signer MUST verify the proof before responding with partial signature s_i
             // Paper: "if NArg.Ver(crs, θ, π) = 0: return ⊥"
             ProtocolMessage::Round1(data) => {
-                log_size("User Round1 (c, b, proof)", data.len());
-                // Parse: c (32 bytes) || b (32 bytes) || public_inputs (serialized) || proof (remaining)
-                if data.len() < 64 {
+                log_size("User Round1 (public inputs, proof)", data.len());
+                // Format: pub_inputs_len (4 bytes) || pub_inputs || proof
+                if data.len() < 4 {
                     return Err("Invalid Round1 message from user: too short".into());
                 }
-                
-                let c: Fr = ark_from_bytes(&data[0..32]);
-                let b: Fr = ark_from_bytes(&data[32..64]);
-                
-                // Extract public inputs and proof from remaining data
-                // Format: pub_inputs_len (4 bytes) || pub_inputs || proof
-                if data.len() < 68 {
-                    return Err("Missing public inputs/proof data".into());
-                }
-                
-                let pub_inputs_len = u32::from_le_bytes([data[64], data[65], data[66], data[67]]) as usize;
-                if data.len() < 68 + pub_inputs_len {
+                let pub_inputs_len = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+                if data.len() < 4 + pub_inputs_len {
                     return Err("Invalid public inputs length".into());
                 }
-                
-                let pub_inputs_bytes = &data[68..68 + pub_inputs_len];
-                let proof_bytes = &data[68 + pub_inputs_len..];
-                
-                // Deserialize public inputs
-                let public_inputs: BMuSig2PublicInputs = bincode::deserialize(pub_inputs_bytes)
+                let public_inputs: BMuSig2PublicInputs = bincode::deserialize(&data[4..4 + pub_inputs_len])
                     .map_err(|e| format!("Failed to deserialize public inputs: {}", e))?;
-                
-                // Create proof struct
-                let proof = BMuSig2Proof::from_bytes(proof_bytes.to_vec());
-                
-                // Verify commitment matches
-                if let Some(stored_c) = self.commitment {
-                    let stored_c_affine = stored_c.into_affine();
-                    let (c0_x, c0_y) = crate::nizk::ark_point_to_bytes(&stored_c_affine);
-                    
-                    if public_inputs.c0.0 != c0_x || public_inputs.c0.1 != c0_y {
-                        return Err("Commitment C in proof does not match Init commitment".into());
-                    }
-                }
-                
-                // ========== CRITICAL: VERIFY NIZK PROOF ==========
-                // This is the core of Sign₂: signers MUST verify the proof
-                // before providing their partial signature.
-                // 
-                // The proof demonstrates that the user:
-                // 1. Computed b = H_non(X_agg, R1, R2, m) correctly
-                // 2. Computed c = H_sig(X_agg, R', m) + β correctly  
-                // 3. The commitment C encrypts (m, α, β) correctly
-                //
-                // Without this check, a malicious user could extract signatures
-                // that can be forged, breaking the blindness property.
+                let proof = BMuSig2Proof::from_bytes(data[4 + pub_inputs_len..].to_vec());
+
+                // Everything this signer signs with must be part of the verified
+                // statement, and every statement element the signer can know must
+                // match its own view. Otherwise a valid proof for one statement
+                // could unlock a partial signature on another (a ROS oracle).
+                let (b, c) = self.check_statement(&public_inputs)?;
+
+                // Paper: "if NArg.Ver(crs, θ, π) = 0: return ⊥"
                 let proof_ver_start = std::time::Instant::now();
                 let proof_valid = nizk::verify(&public_inputs, &proof, self.nonce_count)
                     .map_err(|e| format!("Proof verification error: {}", e))?;
-                let proof_ver_time = proof_ver_start.elapsed();
-                self.last_proof_ver_time = Some(proof_ver_time);
-                
+                self.last_proof_ver_time = Some(proof_ver_start.elapsed());
+
                 if !proof_valid {
                     return Err("NIZK proof verification FAILED - rejecting signing request".into());
                 }
-                
-                // Proof verified! Safe to provide partial signature
+
                 let s_i = self.sign_partial(b, c);
-                
+                // One partial signature per nonce pair: never reuse a session.
+                self.session = None;
+                self.commitment = None;
+
                 let payload = ark_to_bytes(&s_i);
                 log_size("Signer Round2 (s_i)", payload.len());
                 Ok(ProtocolMessage::Round2(payload))
@@ -219,16 +231,18 @@ struct BMuSig2UserState {
     witness_data: [[u8; 32]; 1],
     alpha: Fr,              // Blinding factor for signature
     beta: Fr,               // Blinding factor for challenge
+    gamma: SecqFieldElement, // Mask for the nonce coefficient b
     rho: Fr,                // Encryption randomness (for NIZK witness)
     agg_pubkey: Projective, // X_agg = Σ a_i * X_i
 
     // Encryption components (computed from rho)
     c0: Projective,         // C0 = g^ρ
+    c_msg: [u8; 32],        // Cmsg = m + κ (secq field, LE bytes)
     ek: Projective,         // Encryption public key
 
     // Cached from Round 1 responses
     nonce_aggs: Vec<Projective>, // [R1_agg, R2_agg] or [R1_agg..R4_agg]
-    nonce_coef: Fr,         // b = H_non(X_agg, R1_agg, ..., m)
+    nonce_coef: Fr,         // b = H_non(X_agg, R1_agg, ..., m) + γ mod q
     r_prime: Projective,    // R' = R + α*G + β*X_agg
     c_prime: Fr,            // c' = H_sig(X_agg, R', m)
     s_final: Fr,            // Final unblinded signature scalar
@@ -282,12 +296,7 @@ impl BMuSig2User {
 
     /// Compute aggregated public key: X_agg = Σ a_i * X_i
     fn compute_agg_pubkey(&self) -> Projective {
-        let mut agg = Projective::zero();
-        for pk in &self.signer_pubkeys {
-            let a_i = compute_key_agg_coef(&self.signer_pubkeys, pk);
-            agg += pk.into_group() * a_i;
-        }
-        agg
+        aggregate_pubkeys(&self.signer_pubkeys)
     }
 }
 
@@ -308,10 +317,9 @@ impl BlindProtocolUser for BMuSig2User {
                 let agg_pubkey = self.compute_agg_pubkey();
                 
                 let c0 = g * rho;
-                
-                // For now, use a deterministic encryption key
-                let ek_scalar = Fr::from(12345u64); 
-                let ek = g * ek_scalar;
+
+                // NUMS encryption key: nobody (signers included) knows its dlog
+                let ek: Projective = nums_encryption_key().into();
                 
                 // Compute ek_rho = ek * rho (shared secret for DHIES)
                 let ek_rho = (ek * rho).into_affine();
@@ -320,7 +328,7 @@ impl BlindProtocolUser for BMuSig2User {
                 let (ek_rho_x_bytes, ek_rho_y_bytes) = ark_point_to_bytes(&ek_rho);
                 let ek_rho_x = bytes_to_secq_fe(&ek_rho_x_bytes);
                 let ek_rho_y = bytes_to_secq_fe(&ek_rho_y_bytes);
-                let (alpha_secq, _, beta_secq) = compute_poseidon_blinding(ek_rho_x, ek_rho_y);
+                let (alpha_secq, beta_secq, kappa, gamma) = compute_poseidon_blinding(ek_rho_x, ek_rho_y);
                 
                 // Convert secq field elements to secp256k1 Fr (scalar field)
                 // Note: secq base field = secp scalar field, so this is valid
@@ -337,15 +345,21 @@ impl BlindProtocolUser for BMuSig2User {
                 for i in 0..msg_len {
                     witness_data[0][i] = self.message[i];
                 }
+
+                // Cmsg = m + κ, sent together with C0 before seeing any nonce
+                let msg_fe = bytes_to_secq_fe(&compute_sha256_witness(&witness_data));
+                let c_msg = secq_fe_to_bytes(&(msg_fe + kappa));
                 
                 self.state = Some(BMuSig2UserState {
                     message: self.message.clone(),
                     witness_data,
                     alpha,
                     beta,
+                    gamma,
                     rho,
                     agg_pubkey,
                     c0,
+                    c_msg,
                     ek,
                     nonce_aggs: vec![Projective::zero(); self.nonce_count],
                     nonce_coef: Fr::zero(),
@@ -354,7 +368,10 @@ impl BlindProtocolUser for BMuSig2User {
                     s_final: Fr::zero(),
                 });
                 
-                Ok(Some(ProtocolMessage::Init(ark_to_bytes(&c0))))
+                // Init carries the full commitment C = (C0, Cmsg)
+                let mut init = ark_to_bytes(&c0);
+                init.extend_from_slice(&c_msg);
+                Ok(Some(ProtocolMessage::Init(init)))
             }
             
             // Received nonces from signers, compute and send blinded challenge
@@ -383,8 +400,11 @@ impl BlindProtocolUser for BMuSig2User {
                 // Compute message hash = SHA256(witness_data)
                 let msg_hash = compute_sha256_witness(&state.witness_data);
 
-                // Compute nonce coefficient: b = H_non(X_agg, R1..Rn, msg_hash)
-                let (b, b_secq) = compute_nonce_coef_generic(&state.agg_pubkey, &nonce_aggs, &msg_hash);
+                // Masked nonce coefficient: b = H_non(X_agg, R1..Rn, msg_hash) + γ mod q.
+                // An unmasked b would let signers link this session to the final
+                // signature by recomputing H_non once m is public.
+                let (_, h_non) = compute_nonce_coef_generic(&state.agg_pubkey, &nonce_aggs, &msg_hash);
+                let (b, b_secq) = mask_nonce_coef(&h_non, &state.gamma);
                 state.nonce_coef = b;
 
                 // Compute effective nonce: R = Σ R_l * b^l
@@ -429,14 +449,13 @@ impl BlindProtocolUser for BMuSig2User {
                 let pub_inputs_bytes = bincode::serialize(&pub_inputs)
                     .map_err(|e| format!("Failed to serialize public inputs: {}", e))?;
 
-                // Send: c || b || pub_inputs_len || pub_inputs || proof
-                let mut payload = ark_to_bytes(&c_blinded);
-                payload.extend(ark_to_bytes(&b));
-                payload.extend((pub_inputs_bytes.len() as u32).to_le_bytes());
+                // Send: pub_inputs_len || pub_inputs || proof.
+                // Signers take b and c from the verified statement itself.
+                let mut payload = (pub_inputs_bytes.len() as u32).to_le_bytes().to_vec();
                 payload.extend(&pub_inputs_bytes);
                 payload.extend(&proof.proof_bytes);
 
-                log_size("User Round1 (c, b, proof)", payload.len());
+                log_size("User Round1 (public inputs, proof)", payload.len());
                 Ok(Some(ProtocolMessage::Round1(payload)))
             }
             
@@ -510,6 +529,15 @@ pub fn verify_schnorr_signature(
 }
 
 
+/// Aggregate key X = Σ a_i * X_i over the signer set.
+fn aggregate_pubkeys(all_keys: &[Affine]) -> Projective {
+    let mut agg = Projective::zero();
+    for pk in all_keys {
+        agg += pk.into_group() * compute_key_agg_coef(all_keys, pk);
+    }
+    agg
+}
+
 fn compute_key_agg_coef(all_keys: &[Affine], key_i: &Affine) -> Fr {
     let mut hasher = Sha256::new();
     hasher.update(b"BMuSig2/KeyAgg");
@@ -548,10 +576,34 @@ fn poseidon_sponge_n(inputs: &[SecqFieldElement]) -> SecqFieldElement {
 }
 
 
-fn compute_poseidon_blinding(x: SecqFieldElement, y: SecqFieldElement) -> (SecqFieldElement, SecqFieldElement, SecqFieldElement) {
-    use poseidon::poseidon_k256::hash_full_state;
+/// DHIES key derivation from the shared secret S = ek^ρ.
+/// Returns (α, β, κ, γ): α, β blind the signature, κ pads the message and
+/// γ masks the nonce coefficient. Each is a distinct Poseidon output; reusing
+/// one value for two roles (e.g. β = κ) lets signers link sessions.
+fn compute_poseidon_blinding(
+    x: SecqFieldElement,
+    y: SecqFieldElement,
+) -> (SecqFieldElement, SecqFieldElement, SecqFieldElement, SecqFieldElement) {
+    use poseidon::poseidon_k256::{hash_full_state, hash_full_state_with_initial_state};
     let state = hash_full_state(&[x, y]);
-    (state[0], state[1], state[2])
+    let gamma_state = hash_full_state_with_initial_state(&[x, y], SecqFieldElement::one());
+    (state[0], state[1], state[2], gamma_state[0])
+}
+
+/// b = (H_non + γ) mod q, matching the circuit's add_mod_q (one conditional
+/// subtraction of q). Returns (b as Fr, b as a field-p element for b-powers).
+fn mask_nonce_coef(h_non: &SecqFieldElement, gamma: &SecqFieldElement) -> (Fr, SecqFieldElement) {
+    use num_bigint::BigUint;
+    let q = BigUint::from_bytes_le(&Fr::MODULUS.to_bytes_le());
+    let mut sum = BigUint::from_bytes_le(&secq_fe_to_bytes(h_non))
+        + BigUint::from_bytes_le(&secq_fe_to_bytes(gamma));
+    if sum > q {
+        sum -= &q;
+    }
+    let mut b_bytes = [0u8; 32];
+    let sum_bytes = sum.to_bytes_le();
+    b_bytes[..sum_bytes.len()].copy_from_slice(&sum_bytes);
+    (Fr::from_le_bytes_mod_order(&b_bytes), bytes_to_secq_fe(&b_bytes))
 }
 
 /// Compute nonce coefficient: b = PoseidonSponge7(X.x, X.y, R1.x, R1.y, R2.x, R2.y, msg)
@@ -736,28 +788,13 @@ fn build_public_inputs(state: &BMuSig2UserState, c_blinded: Fr) -> BMuSig2Public
         .map(|r| ark_point_to_bytes(&r.into_affine()))
         .collect();
 
-    // Compute ek^ρ for deriving the encryption blinding
-    let ek_rho = (state.ek * state.rho).into_affine();
-    let (ek_rho_x_bytes, ek_rho_y_bytes) = ark_point_to_bytes(&ek_rho);
-    let ek_rho_x = bytes_to_secq_fe(&ek_rho_x_bytes);
-    let ek_rho_y = bytes_to_secq_fe(&ek_rho_y_bytes);
-
-    let (_alpha, _, msg_blind) = compute_poseidon_blinding(ek_rho_x, ek_rho_y);
-
-    let msg_bytes = compute_sha256_witness(&state.witness_data);
-    let msg_fe = bytes_to_secq_fe(&msg_bytes);
-
-    // Cmsg = msg + msg_blind (field addition in secq256k1)
-    let c_msg_fe = msg_fe + msg_blind;
-    let c_msg = secq_fe_to_bytes(&c_msg_fe);
-
     BMuSig2PublicInputs {
         x_agg: ark_point_to_bytes(&x_agg_affine),
         nonce_aggs,
         b: ark_fr_to_bytes(&state.nonce_coef),
         c: ark_fr_to_bytes(&c_blinded),
         c0: ark_point_to_bytes(&c0_affine),
-        c_msg,
+        c_msg: state.c_msg,
         ek: ark_point_to_bytes(&ek_affine),
     }
 }
@@ -985,5 +1022,110 @@ mod tests {
         let invalid = verify_schnorr_signature(&r_point, &wrong_s, &pk, &msg_hash);
         assert!(!invalid, "Verification with wrong s should fail");
         println!("✅ Wrong signature correctly rejected");
+    }
+
+    /// Signer set, user and one opened session (Init + nonces), no proving.
+    fn open_session() -> (BMuSig2Signer, Vec<Affine>, BMuSig2PublicInputs) {
+        let mut rng = OsRng;
+        let g = circuit_generator();
+        let sks: Vec<Fr> = (0..2).map(|_| Fr::rand(&mut rng)).collect();
+        let pks: Vec<Affine> = sks.iter().map(|sk| (g * sk).into_affine()).collect();
+        let mut signer = BMuSig2Signer::new(sks[0]);
+        signer.set_key_agg_coef(&pks);
+
+        let mut user = BMuSig2User::new(pks.clone(), b"test".to_vec());
+        let init = user.next_step(&[]).unwrap().unwrap();
+        let nonces = signer.handle_step(&init).unwrap();
+        let nonce_pubs: Vec<Affine> = match &nonces {
+            ProtocolMessage::Round1(data) => data.chunks(33).map(ark_from_bytes).collect(),
+            _ => unreachable!(),
+        };
+
+        // A statement consistent with everything the signer knows
+        let (c0, cmsg) = signer.commitment.unwrap();
+        let statement = BMuSig2PublicInputs {
+            x_agg: ark_point_to_bytes(&aggregate_pubkeys(&pks).into_affine()),
+            nonce_aggs: nonce_pubs.iter().map(ark_point_to_bytes).collect(),
+            b: nizk::ark_fr_to_bytes(&Fr::from(7u64)),
+            c: nizk::ark_fr_to_bytes(&Fr::from(9u64)),
+            c0: ark_point_to_bytes(&c0),
+            c_msg: cmsg,
+            ek: ark_point_to_bytes(&nums_encryption_key()),
+        };
+        (signer, pks, statement)
+    }
+
+    fn round1_payload(statement: &BMuSig2PublicInputs) -> ProtocolMessage {
+        let bytes = bincode::serialize(statement).unwrap();
+        let mut payload = (bytes.len() as u32).to_le_bytes().to_vec();
+        payload.extend(&bytes);
+        payload.extend(&[0u8; 64]); // junk proof: statement checks run first
+        ProtocolMessage::Round1(payload)
+    }
+
+    /// Open a fresh session, tamper with its (otherwise consistent) statement
+    /// and check the signer refuses to sign.
+    fn assert_rejected(tamper: impl Fn(&mut BMuSig2PublicInputs), expected: &str) {
+        let (mut signer, _, mut statement) = open_session();
+        tamper(&mut statement);
+        let err = match signer.handle_step(&round1_payload(&statement)) {
+            Err(e) => e,
+            Ok(_) => panic!("signer accepted a tampered statement"),
+        };
+        assert!(err.contains(expected), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_signer_binds_statement() {
+        assert_rejected(|s| s.x_agg.0[0] ^= 1, "aggregate key");
+        // The old fixed key 12345·G (known dk) must not be accepted
+        assert_rejected(
+            |s| s.ek = ark_point_to_bytes(&(circuit_generator() * Fr::from(12345u64)).into_affine()),
+            "NUMS",
+        );
+        assert_rejected(|s| s.c_msg[0] ^= 1, "Commitment");
+        assert_rejected(|s| s.nonce_aggs[0].1[0] ^= 1, "valid curve point");
+        assert_rejected(|s| s.b = [0xff; 32], "canonical");
+    }
+
+    #[test]
+    fn test_signer_consistent_statement_reaches_proof_check() {
+        let (mut signer, _, good) = open_session();
+        let err = match signer.handle_step(&round1_payload(&good)) {
+            Err(e) => e,
+            Ok(_) => panic!("junk proof accepted"),
+        };
+        // Past all statement checks; fails only at proof verification
+        assert!(err.contains("roof"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_signer_requires_commitment_before_nonces() {
+        let mut signer = BMuSig2Signer::new(Fr::from(5u64));
+        assert!(signer.handle_step(&ProtocolMessage::Init(vec![])).is_err());
+    }
+
+    #[test]
+    fn test_nums_key_and_blinding_values() {
+        let ek = nums_encryption_key();
+        assert!(ek.is_on_curve());
+        assert_eq!(ek, nums_encryption_key());
+        assert_ne!(ek, (circuit_generator() * Fr::from(12345u64)).into_affine());
+
+        let s = (circuit_generator() * Fr::from(42u64)).into_affine();
+        let (sx, sy) = ark_point_to_bytes(&s);
+        let (alpha, beta, kappa, gamma) = compute_poseidon_blinding(bytes_to_secq_fe(&sx), bytes_to_secq_fe(&sy));
+        let all = [alpha, beta, kappa, gamma];
+        for i in 0..4 {
+            for j in i + 1..4 {
+                assert_ne!(all[i], all[j], "KDF outputs {i} and {j} coincide");
+            }
+        }
+
+        // b = (H_non + γ) mod q
+        let (b, _) = mask_nonce_coef(&kappa, &gamma);
+        let expect = Fr::from_le_bytes_mod_order(&secq_fe_to_bytes(&kappa))
+            + Fr::from_le_bytes_mod_order(&secq_fe_to_bytes(&gamma));
+        assert_eq!(b, expect);
     }
 }

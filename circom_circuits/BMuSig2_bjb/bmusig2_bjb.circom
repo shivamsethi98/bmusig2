@@ -352,6 +352,7 @@ template BJB_BMuSig2(n) {
     signal input rho;           // Encryption randomness
     signal input witness[n];    // Transaction data
     signal input k_hint;        // Quotient for c = H + beta mod q verification
+    signal input kb_hint;       // Quotient for b = H_non + gamma mod q verification
 
     var bits = 254;
     var i;
@@ -375,7 +376,7 @@ template BJB_BMuSig2(n) {
     hashB.in[5] <== R2[1];
     hashB.in[6] <== msg;
     
-    b === hashB.out;
+    // b is checked against the masked value after gamma is derived (Step 5).
 
     signal R_eff_x;
     signal R_eff_y;
@@ -413,6 +414,21 @@ template BJB_BMuSig2(n) {
 
     // STEP 6: Verify encrypted message
     Cmsg === msg + msg_blind;
+
+    // Nonce-coefficient mask gamma, derived from the DHIES shared secret under
+    // a separate domain (initialState = 1), independent of alpha/beta/msg_blind.
+    component pExGamma = PoseidonEx(2, 3);
+    pExGamma.initialState <== 1;
+    pExGamma.inputs[0] <== ek_rho.out[0];
+    pExGamma.inputs[1] <== ek_rho.out[1];
+
+    // Masked nonce coefficient: b = H_non(X, R_1..R_nu, m) + gamma mod q.
+    // Revealing an unmasked b lets signers link sessions once m is public.
+    component verifyB = verify_c_mod_q();
+    verifyB.hash_out <== hashB.out;
+    verifyB.beta <== pExGamma.out[0];
+    verifyB.c <== b;
+    verifyB.k_hint <== kb_hint;
 
     // STEP 7: Compute R' = R + alpha*G + beta*X
     component n2b_alpha = Num2Bits(bits);

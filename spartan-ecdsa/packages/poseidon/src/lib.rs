@@ -43,8 +43,14 @@ impl<F: PrimeField> Poseidon<F> {
     }
 
     pub fn hash(&mut self, input: &[F; 2]) -> F {
+        self.hash_with_initial_state(input, F::zero())
+    }
+
+    /// Like `hash`, but adds `initial_state` to the capacity element before the
+    /// permutation, matching circom's `PoseidonEx(2, 3).initialState`.
+    pub fn hash_with_initial_state(&mut self, input: &[F; 2], initial_state: F) -> F {
         // add the domain tag
-        let domain_tag = F::from(3); // 2^arity - 1
+        let domain_tag = F::from(3) + initial_state; // 2^arity - 1
         let input = [domain_tag, input[0], input[1]];
 
         self.state = input;

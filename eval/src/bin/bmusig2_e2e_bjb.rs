@@ -6,9 +6,9 @@
 //! 3. Reports timing and size metrics
 //!
 //! Message Size Summary (BJB uses Baby Jubjub, 32-byte points):
-//! - Init (User→Signers): C0 = 64 bytes (point: x,y each 32 bytes)
+//! - Init (User→Signers): C = (C0, Cmsg) = 64 + 32 bytes
 //! - Round1 (Signers→User): n × (R1 + R2) = n × 128 bytes (2 points per signer)
-//! - Round2 (User→Signers): b + c + proof + public_inputs = 32 + 32 + 192 + 480 = 736 bytes
+//! - Round2 (User→Signers): proof + public_inputs (b and c are part of the statement)
 //! - Round3 (Signers→User): n × s_i = n × 32 bytes
 //! - Signature: R' + s' = 64 + 32 = 96 bytes (uncompressed) or 64 bytes (R compressed)
 
@@ -84,15 +84,24 @@ async fn main() {
             .collect();
         let public_keys: Vec<_> = signers.iter().map(|s| s.public_key()).collect();
         let x_agg = aggregate_public_keys(&public_keys);
+        for signer in signers.iter_mut() {
+            signer.set_key_agg_coeff(&public_keys);
+        }
         let mut user = BJBMuSig2User::new(&mut rng);
         let ek = user.encryption_key();
+
+        // Message & Witness
+        let witness_data: Vec<BN254Fr> = vec![BN254Fr::from(12345u64)];
+        let hasher = PoseidonHasher::new();
+        let msg = hasher.hash(&witness_data);
 
         // 3. Issuance Phase
         let issuance_start = Instant::now();
 
-        // Round 1: Signers generate nonces
+        // Round 1: user commits C = (C0, Cmsg) BEFORE any signer reveals nonces
+        let (c0, cmsg) = user.encrypt_message(&mut rng, &msg);
         let all_nonces: Vec<Vec<_>> = signers.iter_mut()
-            .map(|s| s.generate_nonces(&mut rng))
+            .map(|s| s.open_session(&mut rng, &c0, &cmsg))
             .collect();
 
         // Aggregate nonces per index
@@ -102,14 +111,9 @@ async fn main() {
             nonce_aggs.push(aggregate_nonces(&nonces_l));
         }
 
-        // Message & Witness
-        let witness_data: Vec<BN254Fr> = vec![BN254Fr::from(12345u64)];
-        let hasher = PoseidonHasher::new();
-        let msg = hasher.hash(&witness_data);
-
-        // User computations
-        let (c0, cmsg) = user.encrypt_message(&mut rng, &msg);
-        let b = BJBMuSig2User::compute_nonce_coeff_generic(&x_agg, &nonce_aggs, &msg);
+        // Masked nonce coefficient b = H_non(X, R1..Rn, m) + gamma mod q
+        let h_non = BJBMuSig2User::compute_nonce_coeff_generic(&x_agg, &nonce_aggs, &msg);
+        let (b, kb_hint) = user.mask_nonce_coeff(&h_non);
 
         // Effective R calculation: R = Σ R_l * b^l
         let b_bjb = bn254_to_bjb(&b);
@@ -147,29 +151,27 @@ async fn main() {
             rho: rho_bn254,
             witness: witness_data,
             k_hint,
+            kb_hint,
         };
 
         let prove_start = Instant::now();
-        let (proof, circuit_inputs, prove_metrics) = nizk::prove(&base_path, &public_inputs, &witness).expect("Prove failed");
+        let (proof, _circuit_inputs, prove_metrics) = nizk::prove(&base_path, &public_inputs, &witness).expect("Prove failed");
         let _prove_time = prove_start.elapsed();
         total_proof_gen += prove_metrics.groth16_prove_time;
         last_prove_metrics = Some(prove_metrics);
 
-
-        // Signer verification - each signer verifies independently (part of issuance)
+        // Round 2: each signer checks the statement against its own view,
+        // verifies the proof, and signs with (b, c) from the verified statement
+        let mut partial_sigs: Vec<BJBFr> = Vec::with_capacity(num_signers);
         for signer in signers.iter_mut() {
-            signer.set_key_agg_coeff(&public_keys);
-            
-            let (valid, verify_metrics) =
-                nizk::verify_with_nonce_count(&circuit_inputs, &proof, nonce_count)
-                    .expect("Verify failed");
-            total_proof_ver += verify_metrics.groth16_verify_time;
-            last_verify_metrics = Some(verify_metrics);
-            assert!(valid, "Signer proof verification failed");
+            let verify_start = Instant::now();
+            let s_i = signer.verify_and_sign(&public_inputs, &proof)
+                .expect("Signer rejected the signing request");
+            let verify_time = verify_start.elapsed();
+            total_proof_ver += verify_time;
+            last_verify_metrics = Some(VerifyMetrics { groth16_verify_time: verify_time });
+            partial_sigs.push(s_i);
         }
-
-        // Partial Signatures - signers sign after verifying
-        let partial_sigs: Vec<BJBFr> = signers.iter().map(|s| s.partial_sign(&b, &c)).collect();
         
         // User Finalization
         let s_blinded = bjb_bmusig2::protocol::aggregate_signatures(&partial_sigs);

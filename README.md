@@ -6,7 +6,21 @@
 | **BMuSig2 (Spartan)** | secp256k1   | Spartan NIZK | O(1) - constant             | 2 or 4         |
 | **BMuSig2 (BJB)**     | Baby Jubjub | Groth16      | O(1) - constant             | 2 or 4         |
 
-Both BMuSig2 schemes support a **4-nonce variant** (selectable at runtime via CLI) for stronger concurrent security. The 4-nonce variant computes `b = H_non(X, R1, R2, R3, R4, m)` and `R = R1 + b*R2 + b^2*R3 + b^3*R4`, compared to the 2-nonce default `b = H_non(X, R1, R2, m)` and `R = R1 + b*R2`. Default is always 2 nonces; existing behavior is fully preserved.
+Both BMuSig2 schemes support a **4-nonce variant** (selectable at runtime via CLI) for stronger concurrent security. The 4-nonce variant computes `b = H_non(X, R1, R2, R3, R4, m) + γ` and `R = R1 + b*R2 + b^2*R3 + b^3*R4`, compared to the 2-nonce default `b = H_non(X, R1, R2, m) + γ` and `R = R1 + b*R2` (b is masked for blindness; see Security Notes). Default is always 2 nonces; existing behavior is fully preserved.
+
+## Security Notes
+
+The code follows the revised BMuSig2 paper (ePrint 2026/1888). Earlier versions of this repository had flaws that broke blindness or let a malicious user get partial signatures without a valid proof; these are fixed:
+
+- **Masked nonce coefficient.** Sending `b = H_non(X, R1.., m)` in the clear lets signers link a session to its final signature once `m` is public. The user now sends `b = H_non(X, R1.., m) + γ mod q`, where `γ` is derived from the encryption shared secret and the circuit checks the masked value.
+- **Independent blinding values.** `α`, `β`, the message pad `κ` and `γ` are distinct Poseidon outputs. The Spartan circuit previously reused one output for both `β` and `κ` (inherited from the reference circuits of [mottla/Blind-Schnorr-Signatures](https://github.com/mottla/Blind-Schnorr-Signatures)), so `c − Cmsg` linked sessions.
+- **NUMS encryption key.** `ek` is derived by hashing to the curve, so no one knows its discrete log. Previously `ek = 12345·G` (Spartan) or a user-chosen key (BJB).
+- **Commit before nonces.** The full ciphertext `C = (C0, Cmsg)` is sent in round 1, before signers reveal nonces.
+- **Signer binds what it signs to what it verified.** Signers take `b` and `c` from the verified statement and check the aggregate key, `ek`, the round-1 commitment and the nonces against their own view (for BJB they also recompute `R`). Each session yields at most one partial signature.
+- **Circuit soundness.** The scalar decomposition in `Kay()` is now constrained (spartan-ecdsa audit finding High #3). The output of `BigAddModP` is constrained and its input limbs are range-checked; previously the challenge `c` was unconstrained in the Spartan circuit.
+- **Groth16 setup.** Proving and verifying keys come from the one-time setup in `init_circuit*`. `prove()` previously generated fresh parameters for every proof, which hands the user the simulation trapdoor. The benchmark still runs that setup in-process; a deployment needs a trusted or subversion-zero-knowledge setup (FW24 §5.1).
+
+Known limitations: signatures are Schnorr over secp256k1 but not BIP340-compatible (non-standard generator, untagged challenge hash, no even-y handling, custom key aggregation). The code is a research prototype and has not been audited.
 
 ## Requirements
 

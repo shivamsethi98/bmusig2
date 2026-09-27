@@ -69,6 +69,11 @@ impl PoseidonEx {
     pub fn hash_2_3(&self, input0: &Fr, input1: &Fr) -> [Fr; 3] {
         poseidon_bn254::hash_full_state(&[*input0, *input1])
     }
+
+    /// Same as `hash_2_3` with circomlib's `initialState` set (domain separation)
+    pub fn hash_2_3_with_initial_state(&self, input0: &Fr, input1: &Fr, initial_state: &Fr) -> [Fr; 3] {
+        poseidon_bn254::hash_full_state_with_initial_state(&[*input0, *input1], *initial_state)
+    }
 }
 
 impl Default for PoseidonEx {

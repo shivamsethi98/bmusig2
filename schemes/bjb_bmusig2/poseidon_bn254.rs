@@ -46,8 +46,14 @@ impl Poseidon {
     }
 
     pub fn hash(&mut self, input: &[Fr; 2]) -> Fr {
+        self.hash_with_initial_state(input, Fr::zero())
+    }
+
+    /// Like `hash`, with the capacity element set to `initial_state`
+    /// (circomlib `PoseidonEx(2, 3).initialState`).
+    pub fn hash_with_initial_state(&mut self, input: &[Fr; 2], initial_state: Fr) -> Fr {
         // add the domain tag (circom uses 0 as initial state)
-        let domain_tag = Fr::zero();
+        let domain_tag = initial_state;
         let input = [domain_tag, input[0], input[1]];
 
         self.state = input;
@@ -145,6 +151,12 @@ pub fn hash(input: &[Fr; 2]) -> Fr {
 
 
 pub fn hash_full_state(input: &[Fr; 2]) -> [Fr; 3] {
+    hash_full_state_with_initial_state(input, Fr::zero())
+}
+
+/// Full-state hash with a given capacity element (circomlib `PoseidonEx`
+/// `initialState`). Used for domain-separated key derivation.
+pub fn hash_full_state_with_initial_state(input: &[Fr; 2], initial_state: Fr) -> [Fr; 3] {
     let constants = PoseidonConstants::new(
         ROUND_CONSTANTS.to_vec(),
         vec![
@@ -156,7 +168,7 @@ pub fn hash_full_state(input: &[Fr; 2]) -> [Fr; 3] {
         NUM_PARTIAL_ROUNDS,
     );
     let mut poseidon = Poseidon::new(constants);
-    let _ = poseidon.hash(input);
+    let _ = poseidon.hash_with_initial_state(input, initial_state);
     poseidon.state
 }
 

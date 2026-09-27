@@ -10,7 +10,6 @@ use ark_ff::{BigInteger, PrimeField};
 use ark_relations::r1cs::{ConstraintSystem, ConstraintSynthesizer};
 use num_bigint::BigInt;
 use once_cell::sync::OnceCell;
-use std::cell::RefCell;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -32,11 +31,6 @@ static VERIFYING_KEY: OnceCell<PreparedVerifyingKey<Bn254>> = OnceCell::new();
 static PROVING_KEY_4: OnceCell<ProvingKey<Bn254>> = OnceCell::new();
 static VERIFYING_KEY_4: OnceCell<PreparedVerifyingKey<Bn254>> = OnceCell::new();
 
-// Thread-local storage for the current proof's verifying key
-// This is needed because each prove() generates fresh keys
-thread_local! {
-    static CURRENT_PVK: RefCell<Option<PreparedVerifyingKey<Bn254>>> = RefCell::new(None);
-}
 
 #[derive(Error, Debug)]
 pub enum NizkError {
@@ -74,7 +68,7 @@ pub struct VerifyMetrics {
 }
 
 /// BJB Point (x, y coordinates as field elements)
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BJBPoint {
     pub x: Fr,
     pub y: Fr,
@@ -136,6 +130,7 @@ pub struct BJBWitness {
     pub rho: Fr,           
     pub witness: Vec<Fr>,  
     pub k_hint: Fr,        
+    pub kb_hint: Fr,       // quotient for b = H_non + gamma mod q
 }
 
 /// Groth16 proof wrapper
@@ -269,17 +264,22 @@ pub fn prove(
         builder.push_input("witness", fr_to_bigint(w));
     }
     builder.push_input("k_hint", fr_to_bigint(&witness.k_hint));
+    builder.push_input("kb_hint", fr_to_bigint(&witness.kb_hint));
     let input_build_time = input_build_start.elapsed();
 
-    // ===== Key Generation =====
+    // ===== Keys =====
+    // The proving key comes from the one-time setup in init_circuit*. A user
+    // who generated its own Groth16 parameters would hold the simulation
+    // trapdoor and could "prove" false statements (FW24 §5.1), so neither
+    // prove() nor verify() may use per-proof keys.
     let key_gen_start = Instant::now();
-    // Setup for key generation (SAME builder - important!)
-    let circom_setup = builder.setup();
-
-    // Generate keys for this circuit
+    let (pk_cell, vk_cell) = match nonce_count {
+        4 => (&PROVING_KEY_4, &VERIFYING_KEY_4),
+        _ => (&PROVING_KEY, &VERIFYING_KEY),
+    };
+    let params = pk_cell.get().ok_or(NizkError::NotInitialized)?;
+    let pvk = vk_cell.get().ok_or(NizkError::NotInitialized)?;
     let mut rng = thread_rng();
-    let params = GrothBn::generate_random_parameters_with_reduction(circom_setup, &mut rng)
-        .map_err(|e| NizkError::ProofGeneration(format!("Key generation failed: {}", e)))?;
     let key_gen_time = key_gen_start.elapsed();
 
     // ===== Witness Generation =====
@@ -325,29 +325,20 @@ pub fn prove(
 
     // ===== Groth16 Prove =====
     let groth16_prove_start = Instant::now();
-    let proof = GrothBn::prove(&params, circom, &mut rng)
+    let proof = GrothBn::prove(params, circom, &mut rng)
         .map_err(|e| NizkError::ProofGeneration(format!("Proof generation failed: {}", e)))?;
     let groth16_prove_time = groth16_prove_start.elapsed();
 
     // ===== Verification =====
     let verify_start = Instant::now();
-    // Process VK for verification
-    let pvk = GrothBn::process_vk(&params.vk)
-        .map_err(|e| NizkError::ProofGeneration(format!("VK processing failed: {}", e)))?;
-
     // Verify immediately to ensure proof is valid
-    let valid = GrothBn::verify_with_processed_vk(&pvk, &circuit_pub_inputs, &proof)
+    let valid = GrothBn::verify_with_processed_vk(pvk, &circuit_pub_inputs, &proof)
         .map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?;
     let verify_time = verify_start.elapsed();
 
     if !valid {
         return Err(NizkError::ProofGeneration("Proof generated but verification failed".into()));
     }
-
-    // Store the pvk for later verification
-    CURRENT_PVK.with(|cell| {
-        *cell.borrow_mut() = Some(pvk);
-    });
 
     let metrics = ProveMetrics {
         circuit_load_time,
@@ -380,27 +371,13 @@ pub fn verify_with_nonce_count(
 ) -> Result<(bool, VerifyMetrics), NizkError> {
     let groth16_verify_start = Instant::now();
 
-    // First try thread-local PVK (from most recent prove() call)
-    let result = CURRENT_PVK.with(|cell| {
-        if let Some(pvk) = cell.borrow().as_ref() {
-            Some(Groth16::<Bn254>::verify_with_processed_vk(pvk, circuit_inputs, &proof.proof))
-        } else {
-            None
-        }
-    });
-
-    let valid = if let Some(verify_result) = result {
-        verify_result.map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?
-    } else {
-        // Fall back to global VK
-        let pvk = match nonce_count {
-            4 => VERIFYING_KEY_4.get().ok_or(NizkError::NotInitialized)?,
-            _ => VERIFYING_KEY.get().ok_or(NizkError::NotInitialized)?,
-        };
-
-        Groth16::<Bn254>::verify_with_processed_vk(pvk, circuit_inputs, &proof.proof)
-            .map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?
+    // Only the setup-time verifying key is trusted
+    let pvk = match nonce_count {
+        4 => VERIFYING_KEY_4.get().ok_or(NizkError::NotInitialized)?,
+        _ => VERIFYING_KEY.get().ok_or(NizkError::NotInitialized)?,
     };
+    let valid = Groth16::<Bn254>::verify_with_processed_vk(pvk, circuit_inputs, &proof.proof)
+        .map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?;
 
     let groth16_verify_time = groth16_verify_start.elapsed();
 
@@ -463,6 +440,7 @@ mod tests {
             rho: Fr::rand(&mut rng),
             witness: (0..8).map(|_| Fr::rand(&mut rng)).collect(),
             k_hint: Fr::rand(&mut rng),
+            kb_hint: Fr::rand(&mut rng),
         };
         
         println!("Generating proof...");
