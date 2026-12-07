@@ -15,6 +15,8 @@ pub use protocol::{
     generator, scalar_mul, point_add, to_affine,
     aggregate_public_keys, aggregate_public_keys_musig2, aggregate_nonces, aggregate_signatures,
     compute_key_agg_coeff, compute_all_key_agg_coeffs,
-    verify_signature, compute_k_hint,
-    BJBMuSig2Signer, BJBMuSig2User,
+    verify_signature, verify_partial_signature, verify_aggregate_response,
+    derive_blinding, combine_nonces, check_relation_native,
+    setup_encryption_key, is_valid_point, DEFAULT_NONCE_COUNT,
+    BJBMuSig2Signer, BJBMuSig2User, BJBUserRound2,
 };

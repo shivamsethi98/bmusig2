@@ -123,6 +123,27 @@ template Kay() {
     signal slo <-- s & (2 ** (128) - 1);
     signal shi <-- s >> 128;
 
+    // Bind the limbs to s. The upstream spartan-ecdsa template assigns slo/shi
+    // with `<--` and never constrains s == slo + shi * 2^128, which leaves the
+    // scalar unconstrained. Add the binding, 128-bit range checks and
+    // canonicity (slo + shi * 2^128 < p), so that every field element s has
+    // exactly one admissible decomposition.
+    component sloRange = Num2Bits(128);
+    sloRange.in <== slo;
+    component shiRange = Num2Bits(128);
+    shiRange.in <== shi;
+    s === slo + shi * (2 ** 128);
+
+    // p = 2^256 - 2^32 - 977  =>  p_hi = 2^128 - 1,  p_lo = 2^128 - 2^32 - 977
+    var p_lo = 340282366920938463463374607427473243183;
+    component shiIsMax = IsEqual();
+    shiIsMax.in[0] <== shi;
+    shiIsMax.in[1] <== 2 ** 128 - 1;
+    component sloBelow = LessThan(129);
+    sloBelow.in[0] <== slo;
+    sloBelow.in[1] <== p_lo;
+    shiIsMax.out * (1 - sloBelow.out) === 0;
+
     // Get carry bit of (slo + tQlo)
 
     component inBits = Num2Bits(128 + 1);

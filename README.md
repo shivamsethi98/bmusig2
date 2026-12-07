@@ -6,7 +6,57 @@
 | **BMuSig2 (Spartan)** | secp256k1   | Spartan NIZK | O(1) - constant             | 2 or 4         |
 | **BMuSig2 (BJB)**     | Baby Jubjub | Groth16      | O(1) - constant             | 2 or 4         |
 
-Both BMuSig2 schemes support a **4-nonce variant** (selectable at runtime via CLI) for stronger concurrent security. The 4-nonce variant computes `b = H_non(X, R1, R2, R3, R4, m)` and `R = R1 + b*R2 + b^2*R3 + b^3*R4`, compared to the 2-nonce default `b = H_non(X, R1, R2, m)` and `R = R1 + b*R2`. Default is always 2 nonces; existing behavior is fully preserved.
+Both BMuSig2 schemes use **ν = 4 nonces by default** (the variant fixed by the ν = 4 implementation specification, the paper's OMUF-secure variant). The 2-nonce variant is still available by passing `2` as the optional nonce-count argument of the e2e binaries.
+
+### Revised construction (blinded nonce coefficient)
+
+The implementation follows the revised BMuSig2 construction, in which the nonce coefficient `b` is computed from **blinded** aggregated nonces, so that a signer cannot recompute `b` from a final signature and link it to its session. For `nu` nonces (2 or 4):
+
+```
+setup:          ek = hash-to-curve(tag)          (system parameter; nobody holds dk)
+user, round 1:  rho random;  S = rho*ek;  C0 = rho*G;  Cmsg = m + msg_blind
+                kappa = Poseidon(S.x, S.y)
+                o[0..3] = PoseidonEx(kappa, 0),  o[3..6] = PoseidonEx(kappa, 1)
+                alpha_t = o[t-1] (t = 1..nu),  beta = o[nu],  msg_blind = o[nu+1]
+                send C = (C0, Cmsg)
+signer, round 1: store C, THEN sample r_{i,1..nu} and send R_{i,t} = r_{i,t}*G
+user, round 2:  R_t   = sum_j R_{j,t}                         (aggregated nonces)
+                R'_1  = R_1 + alpha_1*G + beta*X,  R'_t = R_t + alpha_t*G  (t >= 2)
+                b     = H_non(X, R'_1, ..., R'_nu, m)
+                R     = sum_t b^(t-1) R_t                     (what the signers use)
+                R'    = sum_t b^(t-1) R'_t  (= R + alpha*G + beta*X)
+                alpha = sum_t b^(t-1) alpha_t
+                c     = H_sig(R', X, m) + beta
+                send (R_1..R_nu, b, c, pi)                    (no public inputs)
+signer, round 2: take the session (nonces + stored C) out of its state;
+                build theta = (X, R_1..R_nu, b, c, C, ek) from its OWN X, ek and
+                the stored C; reject unless pi verifies for theta;
+                s_i = c*a_i*x_i + sum_t r_{i,t} b^(t-1)
+user, finish:   s = sum_i s_i;  check s*G = R + c*X;  s' = s + alpha
+                signature (R', s')                            (plain Schnorr under X)
+```
+
+The NIZK proves: `C0 = rho*G`, `Cmsg = m + msg_blind`, `b = H_non(X, R'_1..R'_nu, m)` and `c = H_sig(R', X, m) + beta mod q`, where the blinding factors are derived from `rho*ek` inside the circuit. The circuit logic is in `circom_circuits/BMuSig2_bjb/bmusig2_bjb_blind_core.circom` and `circom_circuits/BMuSig2_secp256k1/bmusig2_secp256k1_blind_core.circom`; the `bmusig2_*.circom` / `bmusig2_*_4nonce.circom` files are thin wrappers that keep the input names used by the Rust code. The on-chain verifier is unchanged.
+
+Protocol rules implemented by the signers (`schemes/*/protocol.rs`):
+
+- **Commitment first.** The first message carries `C = (C0, Cmsg)`; a signer stores it before it generates nonces and refuses a request without it.
+- **The signer builds the statement.** The second message carries only `R_1..R_nu`, `b`, `c` and the proof. `X`, `ek` and `C` come from the signer's own state.
+- **Single-use sessions.** The first second-round request consumes the session and its nonces, whether or not it is accepted. A second request for the same session is rejected.
+- **No decryption key.** `ek` is a setup parameter derived by hashing to the curve (`setup_encryption_key()` in each scheme crate).
+- **User-side check.** The user checks `s*G = R + c*X` before unblinding.
+
+Arithmetic conventions shared by Rust and the circuits:
+
+- `R'` is computed by Horner's rule with the scalar `b`, so powers of `b` are taken modulo the group order (both instantiations). Rust: `compute_b_powers` (Spartan, in `Fr`) and `combine_nonces` (BJB).
+- `c = H_sig(...) + beta` is reduced modulo the group order exactly, and `c` must be the canonical representative (`c < q`). Circuits: `AddModN` (secp256k1), `ReduceModQ` + `AddModQ` (BJB).
+- BJB public inputs, in order: `X, R1, R2, [R3, R4,] b, c, Cmsg, C0, ek` (13 or 17 field elements). The unblinded `R` is no longer a public input; signers and the user recompute it. There is no `k_hint` witness any more.
+- secp256k1 public inputs, in order: `X, R1, R2, [R3, R4,] b, c, Cmsg, C0, ek` (13 or 17 field elements, unchanged).
+- `circom_circuits/secp256k1/mul.circom` now constrains the scalar decomposition in `Kay()` (it was assigned with `<--` only).
+
+The circuits changed, so previously generated R1CS/WASM files, proving keys and proofs are not compatible: recompile all four circuits (step 2 below).
+
+> **Benchmarks:** the circuits are larger than in the previous version (nu extra fixed-base multiplications `alpha_t*G`, and `R'` is now computed from the blinded nonces). Constraint counts, proving times and proof sizes reported earlier must be re-measured.
 
 ## Requirements
 
@@ -66,7 +116,7 @@ cd ..
 # These commands compile circuits into the exact `circom_circuits/**/build/` paths
 # that the Rust code expects (see `schemes/*/nizk.rs`).
 
-# --- 2-nonce circuits (required) ---
+# --- 2-nonce circuits (needed only when the nonce count 2 is selected) ---
 
 # BMuSig2 BJB (Baby Jubjub - BN254 field)
 mkdir -p circom_circuits/BMuSig2_bjb/build
@@ -82,7 +132,7 @@ circom-secq --prime secq256k1 circom_circuits/BMuSig2_secp256k1/bmusig2_secp256k
 	-o circom_circuits/BMuSig2_secp256k1/build \
 	-l circom_circuits
 
-# --- 4-nonce circuits (optional, needed only for --nonces 4) ---
+# --- 4-nonce circuits (the default, nu = 4) ---
 
 mkdir -p circom_circuits/BMuSig2_bjb/build_4nonce
 circom circom_circuits/BMuSig2_bjb/bmusig2_bjb_4nonce.circom \
@@ -124,10 +174,10 @@ Paper-consistent / unoptimized timings (debug profile):
 # Snowblind (BM_SB) - n signers, t trials
 cargo run --bin e2e_snowblind -- <signers> <trials>
 
-# BMuSig2 Spartan - n signers, t trials, optional nonce count (2 or 4, default 2)
+# BMuSig2 Spartan - n signers, t trials, optional nonce count (4 or 2, default 4)
 cargo run --bin e2e_spartan -- <signers> <trials> [nonces]
 
-# BMuSig2 BJB (Groth16) - n signers, t trials, optional nonce count (2 or 4, default 2)
+# BMuSig2 BJB (Groth16) - n signers, t trials, optional nonce count (4 or 2, default 4)
 cargo run --bin e2e_bjb -- <signers> <trials> [nonces]
 ```
 
@@ -137,10 +187,10 @@ Optimized timings (release profile):
 # Snowblind (BM_SB) - n signers, t trials
 cargo run --bin e2e_snowblind --release -- <signers> <trials>
 
-# BMuSig2 Spartan - n signers, t trials, optional nonce count (2 or 4, default 2)
+# BMuSig2 Spartan - n signers, t trials, optional nonce count (4 or 2, default 4)
 cargo run --bin e2e_spartan --release -- <signers> <trials> [nonces]
 
-# BMuSig2 BJB (Groth16) - n signers, t trials, optional nonce count (2 or 4, default 2)
+# BMuSig2 BJB (Groth16) - n signers, t trials, optional nonce count (4 or 2, default 4)
 cargo run --bin e2e_bjb --release -- <signers> <trials> [nonces]
 ```
 
@@ -149,27 +199,42 @@ cargo run --bin e2e_bjb --release -- <signers> <trials> [nonces]
 Debug-profile examples matching the earlier reported timing methodology:
 
 ```bash
-# 10 signers, 3 trials (2-nonce default)
+# 10 signers, 3 trials (4-nonce default)
 cargo run --bin e2e_snowblind -- 10 3
 cargo run --bin e2e_spartan -- 10 3
 cargo run --bin e2e_bjb -- 10 3
 
-# 3 signers, 1 trial, 4-nonce variant
-cargo run --bin e2e_spartan -- 3 1 4
-cargo run --bin e2e_bjb -- 3 1 4
+# 3 signers, 1 trial, 2-nonce variant
+cargo run --bin e2e_spartan -- 3 1 2
+cargo run --bin e2e_bjb -- 3 1 2
 ```
 
 Optimized examples:
 
 ```bash
-# 10 signers, 3 trials (2-nonce default)
+# 10 signers, 3 trials (4-nonce default)
 cargo run --bin e2e_snowblind --release -- 10 3
 cargo run --bin e2e_spartan --release -- 10 3
 cargo run --bin e2e_bjb --release -- 10 3
 
-# 3 signers, 1 trial, 4-nonce variant
-cargo run --bin e2e_spartan --release -- 3 1 4
-cargo run --bin e2e_bjb --release -- 3 1 4
+# 3 signers, 1 trial, 2-nonce variant
+cargo run --bin e2e_spartan --release -- 3 1 2
+cargo run --bin e2e_bjb --release -- 3 1 2
+```
+
+### Tests
+
+```bash
+# Protocol tests that need no compiled circuit. In place of the NIZK they use a
+# native check of the proved relation (`check_relation_native`) on the statement
+# that the signer built: honest runs for nu = 2 and 4, per-signer partial
+# signature check, and negative tests (wrong b, wrong c, changed C, second
+# Sign_2 on the same session, wrong ek, bad aggregate response).
+cargo test -p bjb_bmusig2 -p bmusig_spartan
+
+# End-to-end with the real proofs (need the compiled circuits from step 2)
+cargo test --release -p bjb_bmusig2 -- --ignored test_protocol_with_nizk --test-threads 1
+cargo test --release -p bmusig_spartan -- --ignored test_bmusig2_nizk_flow --test-threads 1
 ```
 
 ## Project Structure

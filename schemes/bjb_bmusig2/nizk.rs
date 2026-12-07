@@ -100,7 +100,6 @@ fn fr_to_bigint(f: &Fr) -> BigInt {
 pub struct BJBPublicInputs {
     pub x: BJBPoint,                // Aggregated public key
     pub nonce_aggs: Vec<BJBPoint>,  // [R1, R2] or [R1, R2, R3, R4]
-    pub r: BJBPoint,                // Aggregated nonce R
     pub b: Fr,                      // Nonce coefficient
     pub c: Fr,                      // Blinded challenge
     pub cmsg: Fr,                   // Encrypted message
@@ -113,6 +112,11 @@ impl BJBPublicInputs {
         self.nonce_aggs.len()
     }
 
+    /// Public inputs in circuit order:
+    ///   X, R1, R2, [R3, R4,] b, c, Cmsg, C0, ek
+    /// This must match the declaration order of the public signals in
+    /// circom_circuits/BMuSig2_bjb/bmusig2_bjb{,_4nonce}.circom. (The unblinded
+    /// R = sum b^(t-1) R_t is no longer a public input.)
     pub fn to_vec(&self) -> Vec<Fr> {
         let mut v = vec![self.x.x, self.x.y];
         for r in &self.nonce_aggs {
@@ -120,7 +124,6 @@ impl BJBPublicInputs {
             v.push(r.y);
         }
         v.extend_from_slice(&[
-            self.r.x, self.r.y,
             self.b,
             self.c,
             self.cmsg,
@@ -135,7 +138,6 @@ impl BJBPublicInputs {
 pub struct BJBWitness {
     pub rho: Fr,           
     pub witness: Vec<Fr>,  
-    pub k_hint: Fr,        
 }
 
 /// Groth16 proof wrapper
@@ -247,9 +249,6 @@ pub fn prove(
         builder.push_input(nonce_names[i], fr_to_bigint(&nonce.x));
         builder.push_input(nonce_names[i], fr_to_bigint(&nonce.y));
     }
-    // R[2] (aggregated nonce)
-    builder.push_input("R", fr_to_bigint(&public_inputs.r.x));
-    builder.push_input("R", fr_to_bigint(&public_inputs.r.y));
     // b
     builder.push_input("b", fr_to_bigint(&public_inputs.b));
     // c
@@ -268,7 +267,6 @@ pub fn prove(
     for w in &witness.witness {
         builder.push_input("witness", fr_to_bigint(w));
     }
-    builder.push_input("k_hint", fr_to_bigint(&witness.k_hint));
     let input_build_time = input_build_start.elapsed();
 
     // ===== Key Generation =====
@@ -451,7 +449,6 @@ mod tests {
                 BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
                 BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
             ],
-            r: BJBPoint { x: Fr::rand(&mut rng), y: Fr::rand(&mut rng) },
             b: Fr::rand(&mut rng),
             c: Fr::rand(&mut rng),
             cmsg: Fr::rand(&mut rng),
@@ -462,7 +459,6 @@ mod tests {
         let witness = BJBWitness {
             rho: Fr::rand(&mut rng),
             witness: (0..8).map(|_| Fr::rand(&mut rng)).collect(),
-            k_hint: Fr::rand(&mut rng),
         };
         
         println!("Generating proof...");
