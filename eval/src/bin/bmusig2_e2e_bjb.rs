@@ -6,9 +6,10 @@
 //! 3. Reports timing and size metrics
 //!
 //! Message Size Summary (BJB uses Baby Jubjub, 32-byte points):
-//! - Init (User→Signers): C0 = 64 bytes (point: x,y each 32 bytes)
+//! - Init (User→Signers): C = C0 + Cmsg = 64 + 32 = 96 bytes (sent before any nonce)
 //! - Round1 (Signers→User): n × (R1..R_nu) = n × 64·nu bytes (nu points per signer)
-//! - Round2 (User→Signers): b + c + proof + public_inputs = 32 + 32 + 192 + 480 = 736 bytes
+//! - Round2 (User→Signers): b + c + R_1..R_nu + proof = 32 + 32 + 64·nu + proof bytes
+//!   (no public inputs: every signer rebuilds the statement itself)
 //! - Round3 (Signers→User): n × s_i = n × 32 bytes
 //! - Signature: R' + s' = 64 + 32 = 96 bytes (uncompressed) or 64 bytes (R compressed)
 
@@ -19,10 +20,10 @@ use ark_std::test_rng;
 use bjb_bmusig2::protocol::{
     BJBFr, BN254Fr,
     BJBMuSig2Signer, BJBMuSig2User,
-    aggregate_public_keys, aggregate_nonces,
+    aggregate_public_keys, aggregate_nonces, setup_encryption_key,
 };
 use bjb_bmusig2::poseidon::PoseidonHasher;
-use bjb_bmusig2::nizk::{self, BJBPoint, BJBPublicInputs, BJBWitness, ProveMetrics, VerifyMetrics};
+use bjb_bmusig2::nizk::{self, ProveMetrics, VerifyMetrics};
 
 
 
@@ -30,7 +31,7 @@ use bjb_bmusig2::nizk::{self, BJBPoint, BJBPublicInputs, BJBWitness, ProveMetric
 async fn main() {
     println!("=== BMuSig2 (Scenario A: BJB + Groth16) Benchmark ===\n");
 
-    // Parse arguments: [num_signers] [trials]
+    // Parse arguments: [num_signers] [trials] [nonces]   (nonces: 4 (default) or 2)
     let args: Vec<String> = std::env::args().collect();
     let num_signers = if args.len() > 1 {
         args[1].parse::<usize>().unwrap_or(10)
@@ -43,9 +44,9 @@ async fn main() {
         1
     };
     let nonce_count: usize = if args.len() > 3 {
-        args[3].parse().unwrap_or(2)
+        args[3].parse().unwrap_or(4)
     } else {
-        2
+        4
     };
     assert!(nonce_count == 2 || nonce_count == 4, "nonce_count must be 2 or 4");
 
@@ -76,21 +77,37 @@ async fn main() {
     for i in 0..trials {
         if trials > 1 { println!("Trial {}/{}", i + 1, trials); }
 
-        // 2. Key Generation
+        // 2. Setup and Key Generation
+        // ek is a system parameter (hash-to-curve; nobody holds dk).
+        let ek = setup_encryption_key();
         let mut signers: Vec<BJBMuSig2Signer> = (0..num_signers)
             .map(|_| BJBMuSig2Signer::new_with_nonce_count(&mut rng, nonce_count))
             .collect();
         let public_keys: Vec<_> = signers.iter().map(|s| s.public_key()).collect();
+        for signer in signers.iter_mut() {
+            // every signer derives X from the key set itself and knows ek
+            signer.set_key_agg_coeff(&public_keys);
+            signer.set_encryption_key(&ek);
+        }
         let x_agg = aggregate_public_keys(&public_keys);
-        let mut user = BJBMuSig2User::new_with_nonce_count(&mut rng, nonce_count);
-        let ek = user.encryption_key();
+        let mut user = BJBMuSig2User::new_with_nonce_count(&ek, nonce_count);
+
+        // Message & Witness
+        let witness_data: Vec<BN254Fr> = vec![BN254Fr::from(12345u64)];
+        let hasher = PoseidonHasher::new();
+        let msg = hasher.hash(&witness_data);
 
         // 3. Issuance Phase
         let issuance_start = Instant::now();
 
-        // Round 1: Signers generate nonces
+        // Round 1 (user -> signers): commitment C = (C0, Cmsg), sent BEFORE any
+        // nonce exists.  C = Enc(m, alpha_1..alpha_nu, beta)  [KEM: the blinding
+        // factors are derived from rho*ek]
+        let (c0, cmsg) = user.encrypt_message(&mut rng, &msg);
+
+        // Round 1 (signers -> user): each signer stores C, then generates nonces
         let all_nonces: Vec<Vec<_>> = signers.iter_mut()
-            .map(|s| s.generate_nonces(&mut rng))
+            .map(|s| s.sign1(&mut rng, &c0, &cmsg).expect("Sign_1 failed"))
             .collect();
 
         // Aggregate nonces per index
@@ -100,73 +117,48 @@ async fn main() {
             nonce_aggs.push(aggregate_nonces(&nonces_l));
         }
 
-        // Message & Witness
-        let witness_data: Vec<BN254Fr> = vec![BN254Fr::from(12345u64)];
-        let hasher = PoseidonHasher::new();
-        let msg = hasher.hash(&witness_data);
-
-        // User computations (revised construction):
-        //   C = Enc(m, alpha_1..alpha_nu, beta)   [KEM: blinding factors derived from rho*ek]
+        // Round 2 (user):
         //   R'_1 = R_1 + alpha_1 G + beta X,  R'_t = R_t + alpha_t G
         //   b = H_non(X, R'_1..R'_nu, m),  R = sum b^(t-1) R_t,  R' = sum b^(t-1) R'_t
         //   c = H_sig(R', X, m) + beta
-        let (c0, cmsg) = user.encrypt_message(&mut rng, &msg);
         let round2 = user.compute_challenge(&x_agg, &nonce_aggs, &msg);
         let b = round2.b;
         let c = round2.c;
-        let k_hint = round2.k_hint;
-        let r_eff_affine = round2.r;
 
         // Proof Generation
-        let nonce_agg_points: Vec<BJBPoint> = nonce_aggs.iter()
-            .map(|r| BJBPoint::from_affine(r))
-            .collect();
-
-        let public_inputs = BJBPublicInputs {
-            x: BJBPoint::from_affine(&x_agg),
-            nonce_aggs: nonce_agg_points,
-            r: BJBPoint::from_affine(&r_eff_affine),
-            b,
-            c,
-            cmsg,
-            c0: BJBPoint::from_affine(&c0),
-            ek: BJBPoint::from_affine(&ek),
-        };
-
-        let rho = user.get_rho().expect("rho set");
-        let rho_bn254 = bjb_bmusig2::protocol::bjb_to_bn254(&rho);
-        let witness = BJBWitness {
-            rho: rho_bn254,
-            witness: witness_data,
-            k_hint,
-        };
+        let (public_inputs, witness) = user.prepare_proof_inputs_generic(
+            &x_agg, &nonce_aggs, &b, &c, &cmsg, &c0, &witness_data);
 
         let prove_start = Instant::now();
         let (proof, circuit_inputs, prove_metrics) = nizk::prove(&base_path, &public_inputs, &witness).expect("Prove failed");
         let _prove_time = prove_start.elapsed();
         total_proof_gen += prove_metrics.groth16_prove_time;
         last_prove_metrics = Some(prove_metrics);
+        // Rust public-input order must equal the circuit's public-signal order
+        assert_eq!(circuit_inputs, public_inputs.to_vec(), "public input order mismatch");
 
-
-        // Signer verification - each signer verifies independently (part of issuance)
+        // Round 2 (signers): the user sends only (R_1..R_nu, b, c, proof). Each
+        // signer rebuilds the statement from its own X, ek and the C it stored
+        // in round 1, verifies the proof against THAT statement and only then
+        // signs. The session (nonces) is consumed by this call.
+        let mut partial_sigs: Vec<BJBFr> = Vec::with_capacity(num_signers);
         for signer in signers.iter_mut() {
-            signer.set_key_agg_coeff(&public_keys);
-            
-            let (valid, verify_metrics) =
-                nizk::verify_with_nonce_count(&circuit_inputs, &proof, nonce_count)
-                    .expect("Verify failed");
-            total_proof_ver += verify_metrics.groth16_verify_time;
-            last_verify_metrics = Some(verify_metrics);
-            assert!(valid, "Signer proof verification failed");
+            let s_i = signer.sign2(&nonce_aggs, &b, &c, |statement| {
+                let (valid, verify_metrics) =
+                    nizk::verify_with_nonce_count(&statement.to_vec(), &proof, nonce_count)
+                        .map_err(|e| e.to_string())?;
+                total_proof_ver += verify_metrics.groth16_verify_time;
+                last_verify_metrics = Some(verify_metrics);
+                Ok(valid)
+            }).expect("Signer rejected the signing request");
+            partial_sigs.push(s_i);
         }
 
-        // Partial Signatures - signers sign after verifying
-        let partial_sigs: Vec<BJBFr> = signers.iter().map(|s| s.partial_sign(&b, &c)).collect();
-        
-        // User Finalization
+        // User Finalization: check g^s = R * X^c, then unblind
         let s_blinded = bjb_bmusig2::protocol::aggregate_signatures(&partial_sigs);
-        let s = user.unblind_signature(&s_blinded);
-        
+        let s = user.check_and_unblind(&x_agg, &round2, &s_blinded)
+            .expect("aggregate partial signature check failed");
+
         let issuance_time = issuance_start.elapsed();
         total_issuance += issuance_time;
 
