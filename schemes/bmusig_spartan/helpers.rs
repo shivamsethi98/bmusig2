@@ -28,6 +28,27 @@ pub fn circuit_generator() -> Projective {
     Affine::new(gx, gy).into()
 }
 
+/// System encryption key `ek` for the commitment C = Enc(ek, ...): a setup
+/// parameter shared by the user and all signers.
+///
+/// It is derived by hashing to the curve (try-and-increment over
+/// SHA-256("BMuSig2/secp256k1/ek" || counter)), so no party knows the
+/// decryption key dk. secp256k1 has cofactor 1, so the point is in the group.
+pub fn setup_encryption_key() -> Affine {
+    use sha2::{Digest, Sha256};
+    let mut counter: u32 = 0;
+    loop {
+        let mut hasher = Sha256::new();
+        hasher.update(b"BMuSig2/secp256k1/ek");
+        hasher.update(counter.to_be_bytes());
+        let x = Fq::from_be_bytes_mod_order(&hasher.finalize());
+        if let Some(p) = Affine::get_point_from_x_unchecked(x, false) {
+            return p;
+        }
+        counter += 1;
+    }
+}
+
 // ============================================================================
 // Serialization Helpers
 // ============================================================================
