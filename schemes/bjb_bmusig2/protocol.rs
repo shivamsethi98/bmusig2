@@ -327,6 +327,58 @@ impl BJBMuSig2Signer {
 
 
 
+// ============================================================================
+// Blinding factors and blinded nonces (revised BMuSig2 construction)
+// ============================================================================
+
+/// Derive six pseudorandom field elements from the KEM key S = rho*ek
+/// (S in circomlib form). Must match `BJBDeriveBlinding` in
+/// circom_circuits/BMuSig2_bjb/bmusig2_bjb_blind_core.circom:
+///   kappa  = Poseidon(S.x, S.y)
+///   o[0..3] = PoseidonEx(kappa, 0),  o[3..6] = PoseidonEx(kappa, 1)
+/// For nu nonces: alpha_t = o[t-1] (t = 1..nu), beta = o[nu], msg_blind = o[nu+1].
+pub fn derive_blinding(s: &EdwardsAffine) -> [BN254Fr; 6] {
+    let hasher = PoseidonHasher::new();
+    let kappa = hasher.hash2(&s.x, &s.y);
+    let poseidon_ex = PoseidonEx::new();
+    let p0 = poseidon_ex.hash_2_3(&kappa, &BN254Fr::from(0u64));
+    let p1 = poseidon_ex.hash_2_3(&kappa, &BN254Fr::from(1u64));
+    [p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]]
+}
+
+/// R = sum_t b^(t-1) * R_t with b reduced mod the BJB subgroup order
+/// (the same convention as `BJBMuSig2Signer::partial_sign`).
+/// Input and output points are in circomlib form.
+pub fn combine_nonces(points: &[EdwardsAffine], b: &BN254Fr) -> EdwardsAffine {
+    let b_bjb = bn254_to_bjb(b);
+    let mut acc = EdwardsProjective::zero();
+    let mut b_pow = BJBFr::from(1u64);
+    for p in points {
+        let p_ark = EdwardsProjective::from(circ_to_ark(p));
+        acc = point_add(&acc, &scalar_mul(&b_pow, &p_ark));
+        b_pow *= b_bjb;
+    }
+    to_affine(&acc)
+}
+
+/// Everything the user computes in its second move.
+/// All points are in circomlib form.
+#[derive(Clone, Debug)]
+pub struct BJBUserRound2 {
+    /// Blinded nonces R'_1, ..., R'_nu (hashed into b; never sent)
+    pub blinded_nonces: Vec<EdwardsAffine>,
+    /// Nonce coefficient b = H_non(X, R'_1, ..., R'_nu, m)
+    pub b: BN254Fr,
+    /// Unblinded aggregated nonce R = sum b^(t-1) R_t (part of the statement)
+    pub r: EdwardsAffine,
+    /// Final nonce R' = sum b^(t-1) R'_t = R + alpha*G + beta*X
+    pub r_prime: EdwardsAffine,
+    /// Blinded challenge c = H_sig(R'.x, X.x, m) + beta mod q
+    pub c: BN254Fr,
+    /// Quotient hint for the circuit's mod-q check
+    pub k_hint: BN254Fr,
+}
+
 /// The party requesting blind signatures
 pub struct BJBMuSig2User {
     /// Decryption key (BJB scalar) - future use
@@ -334,26 +386,42 @@ pub struct BJBMuSig2User {
     dk: BJBFr,
     /// Encryption key (public)
     ek: EdwardsProjective,
+    /// Number of nonces per signer (2 or 4)
+    nonce_count: usize,
     /// Encryption randomness
     rho: Option<BJBFr>,
-    /// Blinding factors (in BN254 field, from Poseidon hash)
-    alpha: Option<BN254Fr>,
+    /// Per-nonce blinding factors alpha_1..alpha_nu (BN254 field, from Poseidon)
+    alphas: Vec<BN254Fr>,
+    /// Blinding factor beta (BN254 field, from Poseidon)
     beta: Option<BN254Fr>,
     msg_blind: Option<BN254Fr>,
+    /// Effective blinding factor alpha = sum alpha_t b^(t-1) mod q (set in round 2)
+    alpha_eff: Option<BJBFr>,
 }
 
 impl BJBMuSig2User {
     pub fn new<R: Rng>(rng: &mut R) -> Self {
+        Self::new_with_nonce_count(rng, 2)
+    }
+
+    pub fn new_with_nonce_count<R: Rng>(rng: &mut R, nonce_count: usize) -> Self {
+        assert!(nonce_count == 2 || nonce_count == 4, "nonce_count must be 2 or 4");
         let dk = BJBFr::rand(rng);
         let ek = scalar_mul(&dk, &generator());
         Self {
             dk,
             ek,
+            nonce_count,
             rho: None,
-            alpha: None,
+            alphas: Vec::new(),
             beta: None,
             msg_blind: None,
+            alpha_eff: None,
         }
+    }
+
+    pub fn nonce_count(&self) -> usize {
+        self.nonce_count
     }
 
     /// Get encryption public key
@@ -366,78 +434,85 @@ impl BJBMuSig2User {
         self.rho
     }
 
-    /// Get blinding factor alpha 
-    pub fn get_alpha(&self) -> Option<BN254Fr> {
-        self.alpha
+    /// Per-nonce blinding factors alpha_1..alpha_nu
+    pub fn get_alphas(&self) -> &[BN254Fr] {
+        &self.alphas
     }
 
-    /// Get blinding factor beta 
+    /// Effective blinding factor alpha = sum alpha_t b^(t-1) (available after round 2)
+    pub fn get_effective_alpha(&self) -> Option<BJBFr> {
+        self.alpha_eff
+    }
+
+    /// Get blinding factor beta
     pub fn get_beta(&self) -> Option<BN254Fr> {
         self.beta
     }
 
-    /// Compute the encrypted message and ElGamal ciphertext
-    /// Returns (C0, Cmsg) and stores blinding factors
+    /// First move: compute the ElGamal-KEM ciphertext (C0, Cmsg) and derive the
+    /// blinding factors alpha_1..alpha_nu, beta from the shared key rho*ek.
     pub fn encrypt_message<R: Rng>(
         &mut self,
         rng: &mut R,
         msg: &BN254Fr,
     ) -> (EdwardsAffine, BN254Fr) {
+        let nu = self.nonce_count;
+
         // Generate encryption randomness
         let rho = BJBFr::rand(rng);
         self.rho = Some(rho);
-        
+
         // C0 = g^rho
         let c0 = scalar_mul(&rho, &generator());
-        
-        // Shared secret S = ek^rho
+
+        // Shared secret S = ek^rho (circomlib form, as in the circuit)
         let s = scalar_mul(&rho, &self.ek);
-        let s_affine = to_affine(&s);
-        
-        let poseidon_ex = PoseidonEx::new();
-        let state = poseidon_ex.hash_2_3(&s_affine.x, &s_affine.y);
-        
-        let alpha = state[0];
-        let beta = state[1];      // out[1] for beta (like reference circuits)
-        let msg_blind = state[2]; // out[2] for msg_blind
-        
-        self.alpha = Some(alpha);
-        self.beta = Some(beta);
-        self.msg_blind = Some(msg_blind);
-        
+        let o = derive_blinding(&to_affine(&s));
+
+        self.alphas = o[0..nu].to_vec();
+        self.beta = Some(o[nu]);
+        self.msg_blind = Some(o[nu + 1]);
+        self.alpha_eff = None;
+
         // Encrypted message: Cmsg = msg + msg_blind
-        let cmsg = *msg + msg_blind;
-        
+        let cmsg = *msg + o[nu + 1];
+
         (to_affine(&c0), cmsg)
     }
 
-    /// Compute the nonce coefficient b = H_non(X, R1, R2, msg) (2-nonce)
-    pub fn compute_nonce_coeff(
-        x: &EdwardsAffine,
-        r1: &EdwardsAffine,
-        r2: &EdwardsAffine,
-        msg: &BN254Fr,
-    ) -> BN254Fr {
-        poseidon_sponge_7(&[
-            x.x, x.y,
-            r1.x, r1.y,
-            r2.x, r2.y,
-            *msg,
-        ])
+    /// Blind every aggregated nonce:
+    ///   R'_1 = R_1 + alpha_1*G + beta*X,   R'_t = R_t + alpha_t*G  (t >= 2)
+    /// Inputs/outputs in circomlib form.
+    pub fn blind_nonces(&self, x: &EdwardsAffine, nonce_aggs: &[EdwardsAffine]) -> Vec<EdwardsAffine> {
+        assert_eq!(nonce_aggs.len(), self.nonce_count, "wrong number of aggregated nonces");
+        assert_eq!(self.alphas.len(), self.nonce_count, "Must encrypt message first");
+        let beta = self.beta.expect("Must encrypt message first");
+        let g = generator();
+        let x_ark = EdwardsProjective::from(circ_to_ark(x));
+
+        nonce_aggs.iter().enumerate().map(|(t, r_t)| {
+            let mut p = EdwardsProjective::from(circ_to_ark(r_t));
+            p = point_add(&p, &scalar_mul_bn254(&self.alphas[t], &g));
+            if t == 0 {
+                p = point_add(&p, &scalar_mul_bn254(&beta, &x_ark));
+            }
+            to_affine(&p)
+        }).collect()
     }
 
-    /// Compute the nonce coefficient for any nonce count:
-    /// 2-nonce: b = PoseidonSponge7(X.x, X.y, R1.x, R1.y, R2.x, R2.y, msg)
-    /// 4-nonce: b = PoseidonSponge11(X.x, X.y, R1..R4 coords, msg)
+    /// Compute the nonce coefficient for any nonce count over the given points:
+    /// 2-nonce: b = PoseidonSponge7(X.x, X.y, P1.x, P1.y, P2.x, P2.y, msg)
+    /// 4-nonce: b = PoseidonSponge11(X.x, X.y, P1..P4 coords, msg)
+    /// In the revised construction the points are the BLINDED nonces R'_t.
     pub fn compute_nonce_coeff_generic(
         x: &EdwardsAffine,
-        nonce_aggs: &[EdwardsAffine],
+        points: &[EdwardsAffine],
         msg: &BN254Fr,
     ) -> BN254Fr {
         use crate::poseidon::poseidon_sponge_n;
 
         let mut inputs = vec![x.x, x.y];
-        for r in nonce_aggs {
+        for r in points {
             inputs.push(r.x);
             inputs.push(r.y);
         }
@@ -450,52 +525,52 @@ impl BJBMuSig2User {
         }
     }
 
-    /// Compute blinded challenge c = H(R', X, msg) + beta
-    /// Where R' = R + alpha*G + beta*X
-    pub fn compute_blinded_challenge_with_hint(
-        &self,
-        x: &EdwardsAffine,       // circomlib form
-        r: &EdwardsAffine,       // circomlib form  
+    /// Second move (revised construction). Given the aggregated nonces R_1..R_nu
+    /// (circomlib form), computes the blinded nonces, b, R, R', c and the k-hint,
+    /// and stores the effective blinding factor alpha for unblinding.
+    pub fn compute_challenge(
+        &mut self,
+        x: &EdwardsAffine,
+        nonce_aggs: &[EdwardsAffine],
         msg: &BN254Fr,
-    ) -> (BN254Fr, BN254Fr) {
-        let alpha = self.alpha.expect("Must encrypt message first");
+    ) -> BJBUserRound2 {
         let beta = self.beta.expect("Must encrypt message first");
-        
-        let x_ark = circ_to_ark(x);
-        let r_ark = circ_to_ark(r);
-        
-        // Note: alpha, beta are BN254Fr, need to convert for scalar mul
-        let alpha_g = scalar_mul_bn254(&alpha, &generator());
-        let beta_x = scalar_mul_bn254(&beta, &EdwardsProjective::from(x_ark));
-        let r_proj = EdwardsProjective::from(r_ark);
-        
-        let r_prime = point_add(&point_add(&r_proj, &alpha_g), &beta_x);
-        let r_prime_affine = to_affine(&r_prime);  // back to circomlib for hashing
-        
-        // c' = Poseidon(R'.x, X.x, msg)
-        // Use circomlib-form coordinates for hash
-        let hasher = PoseidonHasher::new();
-        let c_prime = hasher.hash3(&r_prime_affine.x, &x.x, msg);
-        
-        // Compute k_hint = (c' + beta) / q_bjb
-        let k_hint = compute_k_hint(&c_prime, &beta);
-        
-        // c = c' + beta mod q_bjb (NOT mod BN254!)
-        // The circuit computes (c' + beta) mod q_bjb using BigInt arithmetic
-        let c = add_mod_bjb_order(&c_prime, &beta);
-        
-        (c, k_hint)
-    }
 
-    /// Compute blinded challenge c = H(R', X, msg) + beta
-    /// Where R' = R + alpha*G + beta*X
-    pub fn compute_blinded_challenge(
-        &self,
-        x: &EdwardsAffine,       // circomlib form
-        r: &EdwardsAffine,       // circomlib form  
-        msg: &BN254Fr,
-    ) -> BN254Fr {
-        self.compute_blinded_challenge_with_hint(x, r, msg).0
+        // 1. Blinded nonces and nonce coefficient b = H_non(X, R'_1..R'_nu, m)
+        let blinded_nonces = self.blind_nonces(x, nonce_aggs);
+        let b = Self::compute_nonce_coeff_generic(x, &blinded_nonces, msg);
+
+        // 2. R = sum b^(t-1) R_t  and  R' = sum b^(t-1) R'_t
+        let r = combine_nonces(nonce_aggs, &b);
+        let r_prime = combine_nonces(&blinded_nonces, &b);
+
+        // 3. Effective blinding factor alpha = sum alpha_t b^(t-1)  (mod q)
+        let b_bjb = bn254_to_bjb(&b);
+        let mut alpha_eff = BJBFr::zero();
+        let mut b_pow = BJBFr::from(1u64);
+        for a_t in &self.alphas {
+            alpha_eff += bn254_to_bjb(a_t) * b_pow;
+            b_pow *= b_bjb;
+        }
+        self.alpha_eff = Some(alpha_eff);
+
+        // Sanity check: R' = R + alpha*G + beta*X
+        debug_assert_eq!(
+            r_prime,
+            to_affine(&point_add(
+                &point_add(&EdwardsProjective::from(circ_to_ark(&r)), &scalar_mul(&alpha_eff, &generator())),
+                &scalar_mul_bn254(&beta, &EdwardsProjective::from(circ_to_ark(x))),
+            )),
+            "R' != R + alpha*G + beta*X"
+        );
+
+        // 4. c' = Poseidon(R'.x, X.x, msg),  c = c' + beta mod q
+        let hasher = PoseidonHasher::new();
+        let c_prime = hasher.hash3(&r_prime.x, &x.x, msg);
+        let k_hint = compute_k_hint(&c_prime, &beta);
+        let c = add_mod_bjb_order(&c_prime, &beta);
+
+        BJBUserRound2 { blinded_nonces, b, r, r_prime, c, k_hint }
     }
 
     /// Prepare public inputs and witness for NIZK proof
@@ -517,7 +592,8 @@ impl BJBMuSig2User {
         )
     }
 
-    /// Prepare public inputs and witness for NIZK proof (generic nonce count)
+    /// Prepare public inputs and witness for NIZK proof (generic nonce count).
+    /// `nonce_aggs` are the UNBLINDED aggregated nonces R_1..R_nu.
     pub fn prepare_proof_inputs_generic(
         &self,
         x: &EdwardsAffine,
@@ -559,11 +635,10 @@ impl BJBMuSig2User {
         (public_inputs, witness)
     }
 
-    /// Unblind the signature: s' = s + alpha (blind Schnorr protocol)
+    /// Unblind the signature: s' = s + alpha, alpha = sum alpha_t b^(t-1)
     pub fn unblind_signature(&self, s: &BJBFr) -> BJBFr {
-        let alpha = self.alpha.expect("Must encrypt message first");
-        let alpha_bjb = bn254_to_bjb(&alpha);
-        *s + alpha_bjb  // Addition, not subtraction!
+        let alpha = self.alpha_eff.expect("Must call compute_challenge first");
+        *s + alpha
     }
 }
 
@@ -688,5 +763,60 @@ mod tests {
         
         println!("C0: ({:?}, {:?})", c0.x, c0.y);
         println!("Cmsg: {:?}", cmsg);
+    }
+
+    /// Full signing flow without the NIZK (revised blinded-nonce construction):
+    /// the final (R', s') must verify as a plain Schnorr signature under X.
+    fn run_protocol_without_nizk(nonce_count: usize) {
+        let mut rng = test_rng();
+        let n_signers = 3;
+
+        let mut signers: Vec<BJBMuSig2Signer> = (0..n_signers)
+            .map(|_| BJBMuSig2Signer::new_with_nonce_count(&mut rng, nonce_count))
+            .collect();
+        let pks: Vec<EdwardsAffine> = signers.iter().map(|s| s.public_key()).collect();
+        for s in signers.iter_mut() {
+            s.set_key_agg_coeff(&pks);
+        }
+        let x = aggregate_public_keys(&pks);
+
+        let mut user = BJBMuSig2User::new_with_nonce_count(&mut rng, nonce_count);
+        let msg = PoseidonHasher::new().hash(&[BN254Fr::from(12345u64)]);
+        let (_c0, _cmsg) = user.encrypt_message(&mut rng, &msg);
+
+        let all_nonces: Vec<Vec<EdwardsAffine>> =
+            signers.iter_mut().map(|s| s.generate_nonces(&mut rng)).collect();
+        let nonce_aggs: Vec<EdwardsAffine> = (0..nonce_count)
+            .map(|l| aggregate_nonces(&all_nonces.iter().map(|n| n[l]).collect::<Vec<_>>()))
+            .collect();
+
+        let r2 = user.compute_challenge(&x, &nonce_aggs, &msg);
+
+        // b is computed from the blinded nonces, not from R_1..R_nu
+        let b_unblinded = BJBMuSig2User::compute_nonce_coeff_generic(&x, &nonce_aggs, &msg);
+        assert_ne!(r2.b, b_unblinded);
+
+        // Signers: s_i = c a_i x_i + sum r_{i,t} b^(t-1);  aggregate s satisfies g^s = R X^c
+        let partials: Vec<BJBFr> = signers.iter().map(|s| s.partial_sign(&r2.b, &r2.c)).collect();
+        let s = aggregate_signatures(&partials);
+        let lhs = scalar_mul(&s, &generator());
+        let rhs = point_add(
+            &EdwardsProjective::from(circ_to_ark(&r2.r)),
+            &scalar_mul_bn254(&r2.c, &EdwardsProjective::from(circ_to_ark(&x))),
+        );
+        assert_eq!(lhs, rhs, "aggregate partial signature check g^s = R X^c failed");
+
+        let s_final = user.unblind_signature(&s);
+        assert!(verify_signature(&x, &r2.r_prime, &s_final, &msg), "final signature invalid");
+    }
+
+    #[test]
+    fn test_protocol_without_nizk_2_nonces() {
+        run_protocol_without_nizk(2);
+    }
+
+    #[test]
+    fn test_protocol_without_nizk_4_nonces() {
+        run_protocol_without_nizk(4);
     }
 }

@@ -16,5 +16,6 @@ pub use protocol::{
     aggregate_public_keys, aggregate_public_keys_musig2, aggregate_nonces, aggregate_signatures,
     compute_key_agg_coeff, compute_all_key_agg_coeffs,
     verify_signature, compute_k_hint,
-    BJBMuSig2Signer, BJBMuSig2User,
+    derive_blinding, combine_nonces,
+    BJBMuSig2Signer, BJBMuSig2User, BJBUserRound2,
 };

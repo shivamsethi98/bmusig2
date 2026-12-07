@@ -6,7 +6,32 @@
 | **BMuSig2 (Spartan)** | secp256k1   | Spartan NIZK | O(1) - constant             | 2 or 4         |
 | **BMuSig2 (BJB)**     | Baby Jubjub | Groth16      | O(1) - constant             | 2 or 4         |
 
-Both BMuSig2 schemes support a **4-nonce variant** (selectable at runtime via CLI) for stronger concurrent security. The 4-nonce variant computes `b = H_non(X, R1, R2, R3, R4, m)` and `R = R1 + b*R2 + b^2*R3 + b^3*R4`, compared to the 2-nonce default `b = H_non(X, R1, R2, m)` and `R = R1 + b*R2`. Default is always 2 nonces; existing behavior is fully preserved.
+Both BMuSig2 schemes support a **4-nonce variant** (selectable at runtime via CLI) for stronger concurrent security (the paper's OMUF-secure variant). Default is 2 nonces.
+
+### Revised construction (blinded nonce coefficient)
+
+The implementation follows the revised BMuSig2 construction, in which the nonce coefficient `b` is computed from **blinded** aggregated nonces, so that a signer cannot recompute `b` from a final signature and link it to its session. For `nu` nonces (2 or 4):
+
+```
+user, round 1:  rho random;  S = rho*ek;  C0 = rho*G;  Cmsg = m + msg_blind
+                kappa = Poseidon(S.x, S.y)
+                o[0..3] = PoseidonEx(kappa, 0),  o[3..6] = PoseidonEx(kappa, 1)
+                alpha_t = o[t-1] (t = 1..nu),  beta = o[nu],  msg_blind = o[nu+1]
+user, round 2:  R_t   = sum_j R_{j,t}                         (aggregated nonces)
+                R'_1  = R_1 + alpha_1*G + beta*X,  R'_t = R_t + alpha_t*G  (t >= 2)
+                b     = H_non(X, R'_1, ..., R'_nu, m)
+                R     = sum_t b^(t-1) R_t                     (what the signers use)
+                R'    = sum_t b^(t-1) R'_t  (= R + alpha*G + beta*X)
+                alpha = sum_t b^(t-1) alpha_t
+                c     = H_sig(R', X, m) + beta
+                send (R_1..R_nu, b, c, pi)
+signer:         s_i = c*a_i*x_i + sum_t r_{i,t} b^(t-1)       (unchanged)
+user, finish:   s' = sum_i s_i + alpha;  signature (R', s')   (plain Schnorr under X)
+```
+
+The NIZK proves: `C0 = rho*G`, `Cmsg = m + msg_blind`, `b = H_non(X, R'_1..R'_nu, m)` and `c = H_sig(R', X, m) + beta mod q`, where the blinding factors are derived from `rho*ek` inside the circuit. The circuit logic is in `circom_circuits/BMuSig2_bjb/bmusig2_bjb_blind_core.circom` and `circom_circuits/BMuSig2_secp256k1/bmusig2_secp256k1_blind_core.circom`; the `bmusig2_*.circom` / `bmusig2_*_4nonce.circom` files are thin wrappers that keep the input names used by the Rust code. Signers, public-input layouts and the on-chain verifier are unchanged.
+
+> **Benchmarks:** the circuits are larger than in the previous version (nu extra fixed-base multiplications `alpha_t*G`, and `R'` is now computed from the blinded nonces). Constraint counts, proving times and proof sizes reported earlier must be re-measured.
 
 ## Requirements
 

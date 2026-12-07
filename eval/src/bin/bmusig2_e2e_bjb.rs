@@ -7,7 +7,7 @@
 //!
 //! Message Size Summary (BJB uses Baby Jubjub, 32-byte points):
 //! - Init (User→Signers): C0 = 64 bytes (point: x,y each 32 bytes)
-//! - Round1 (Signers→User): n × (R1 + R2) = n × 128 bytes (2 points per signer)
+//! - Round1 (Signers→User): n × (R1..R_nu) = n × 64·nu bytes (nu points per signer)
 //! - Round2 (User→Signers): b + c + proof + public_inputs = 32 + 32 + 192 + 480 = 736 bytes
 //! - Round3 (Signers→User): n × s_i = n × 32 bytes
 //! - Signature: R' + s' = 64 + 32 = 96 bytes (uncompressed) or 64 bytes (R compressed)
@@ -15,13 +15,11 @@
 use std::path::PathBuf;
 use std::time::Instant;
 use ark_std::test_rng;
-use ark_ed_on_bn254::EdwardsProjective;
 
 use bjb_bmusig2::protocol::{
-    BJBFr, BN254Fr, bn254_to_bjb, circ_to_ark,
+    BJBFr, BN254Fr,
     BJBMuSig2Signer, BJBMuSig2User,
     aggregate_public_keys, aggregate_nonces,
-    scalar_mul, point_add, to_affine,
 };
 use bjb_bmusig2::poseidon::PoseidonHasher;
 use bjb_bmusig2::nizk::{self, BJBPoint, BJBPublicInputs, BJBWitness, ProveMetrics, VerifyMetrics};
@@ -84,7 +82,7 @@ async fn main() {
             .collect();
         let public_keys: Vec<_> = signers.iter().map(|s| s.public_key()).collect();
         let x_agg = aggregate_public_keys(&public_keys);
-        let mut user = BJBMuSig2User::new(&mut rng);
+        let mut user = BJBMuSig2User::new_with_nonce_count(&mut rng, nonce_count);
         let ek = user.encryption_key();
 
         // 3. Issuance Phase
@@ -107,23 +105,17 @@ async fn main() {
         let hasher = PoseidonHasher::new();
         let msg = hasher.hash(&witness_data);
 
-        // User computations
+        // User computations (revised construction):
+        //   C = Enc(m, alpha_1..alpha_nu, beta)   [KEM: blinding factors derived from rho*ek]
+        //   R'_1 = R_1 + alpha_1 G + beta X,  R'_t = R_t + alpha_t G
+        //   b = H_non(X, R'_1..R'_nu, m),  R = sum b^(t-1) R_t,  R' = sum b^(t-1) R'_t
+        //   c = H_sig(R', X, m) + beta
         let (c0, cmsg) = user.encrypt_message(&mut rng, &msg);
-        let b = BJBMuSig2User::compute_nonce_coeff_generic(&x_agg, &nonce_aggs, &msg);
-
-        // Effective R calculation: R = Σ R_l * b^l
-        let b_bjb = bn254_to_bjb(&b);
-        let mut r_eff = EdwardsProjective::from(circ_to_ark(&nonce_aggs[0]));
-        let mut b_pow = b_bjb;
-        for l in 1..nonce_count {
-            let r_proj = EdwardsProjective::from(circ_to_ark(&nonce_aggs[l]));
-            let b_r = scalar_mul(&b_pow, &r_proj);
-            r_eff = point_add(&r_eff, &b_r);
-            b_pow *= b_bjb;
-        }
-        let r_eff_affine = to_affine(&r_eff);
-
-        let (c, k_hint) = user.compute_blinded_challenge_with_hint(&x_agg, &r_eff_affine, &msg);
+        let round2 = user.compute_challenge(&x_agg, &nonce_aggs, &msg);
+        let b = round2.b;
+        let c = round2.c;
+        let k_hint = round2.k_hint;
+        let r_eff_affine = round2.r;
 
         // Proof Generation
         let nonce_agg_points: Vec<BJBPoint> = nonce_aggs.iter()
@@ -181,15 +173,8 @@ async fn main() {
         // 4. Verification Phase (The "Drop-in Replacement" part)
         let final_verify_start = Instant::now();
         
-        // Reconstruct R'
-        let alpha = user.get_alpha().unwrap();
-        let beta = user.get_beta().unwrap();
-        let alpha_bjb = bn254_to_bjb(&alpha);
-        let beta_bjb = bn254_to_bjb(&beta);
-        let alpha_g = scalar_mul(&alpha_bjb, &bjb_bmusig2::protocol::generator());
-        let beta_x = scalar_mul(&beta_bjb, &EdwardsProjective::from(circ_to_ark(&x_agg)));
-        let r_prime = point_add(&point_add(&r_eff, &alpha_g), &beta_x);
-        let r_prime_affine = to_affine(&r_prime);
+        // Final signature sigma = (R', s')
+        let r_prime_affine = round2.r_prime;
 
         let sig_valid = bjb_bmusig2::protocol::verify_signature(&x_agg, &r_prime_affine, &s, &msg);
         let final_verify_time = final_verify_start.elapsed();

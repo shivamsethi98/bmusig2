@@ -1,14 +1,12 @@
-// BMuSig2: 4-Nonce Blind Multi-Signature NIZK Circuit
+// BMuSig2: 4-Nonce Blind Multi-Signature NIZK Circuit (secp256k1 / Spartan)
 //
-// This circuit proves the 4-nonce BMuSig2 relation:
-//   π = NIZK{(m, ρ, witness[n]):
-//       b = H_non(X, R1, R2, R3, R4, m)     // Nonce coefficient correctly computed
-//     ∧ C₀ = g^ρ                             // Knowledge of encryption randomness
-//     ∧ Cmsg = m + H(ek^ρ)[2]               // Message encrypted correctly
-//     ∧ c = H(X, R', m) + β mod q           // Challenge binding
-//   }
-//
-// Key difference from 2-nonce: 4 aggregate nonces, R = R1 + b·R2 + b²·R3 + b³·R4
+// Revised blinded-nonce construction. The circuit proves
+//   R'_1 = R_1 + alpha_1*G + beta*X,  R'_t = R_t + alpha_t*G  (t >= 2)
+//   b    = H_non(X, R'_1, ..., R'_4, m)
+//   R'   = sum_t b^(t-1) R'_t
+//   c    = H_sig(R', X, m) + beta  mod q
+//   C0   = rho*G,  Cmsg = m + msg_blind,  (alpha_t, beta, msg_blind) derived from rho*ek
+// All logic lives in bmusig2_secp256k1_blind_core.circom.
 //
 // Requires: https://github.com/personaelabs/spartan-ecdsa
 // circom with secq256k1 scalar field support
@@ -23,6 +21,7 @@ include "../circomlib/circuits/sha256/sha256.circom";
 include "../secp256k1/mul.circom";
 include "../circomlib/circuits/bitify.circom";
 include "../circomlib/circuits/gates.circom";
+include "bmusig2_secp256k1_blind_core.circom";
 
 // Poseidon Sponge for hashing 11 field elements using only t=3 (2-input) Poseidon
 // Inputs: X[0], X[1], R1[0], R1[1], R2[0], R2[1], R3[0], R3[1], R4[0], R4[1], msg
@@ -75,219 +74,48 @@ template PoseidonSponge11() {
 }
 
 template BMuSig2_4Nonce(n) {
-    // ========================================================================
+    // Revised blinded-nonce construction (4 nonces).
+    // Thin wrapper that keeps the input names used by schemes/bmusig_spartan/nizk.rs
+    // and forwards everything to BMuSig2_BlindCore (bmusig2_secp256k1_blind_core.circom).
+
     // PUBLIC INPUTS
-    // ========================================================================
     signal input X[2];
     signal input R1[2];
     signal input R2[2];
     signal input R3[2];
     signal input R4[2];
-    signal input b;
+    signal input b;             // b = H_non(X, R'_1, ..., R'_4, m)
     signal input c;
     signal input Cmsg;
     signal input C0[2];
     signal input ek[2];
 
-    // ========================================================================
     // PRIVATE INPUTS
-    // ========================================================================
     signal input rho;
     signal input witness[n];
 
-    // ========================================================================
-    // CONSTANTS
-    // ========================================================================
-    var bitLength = 256;
-
-    var G[2] = [
-        65485170049033141755572552932091555440395722142984193594072873483228125624049,
-        73163377763031141032501259779738441094247887834941211187427503803434828368457
-    ];
-
-    log("=== BMuSig2 4-Nonce NIZK Circuit ===");
-
-    // ========================================================================
-    // STEP 1: Hash witness to get message m = SHA256(witness)
-    // ========================================================================
-    component hashWitness = Sha256(bitLength * n);
-    component witnessBits[n];
-
+    component core = BMuSig2_BlindCore(4, n);
+    core.X[0] <== X[0];
+    core.X[1] <== X[1];
+    core.Rs[0][0] <== R1[0];
+    core.Rs[0][1] <== R1[1];
+    core.Rs[1][0] <== R2[0];
+    core.Rs[1][1] <== R2[1];
+    core.Rs[2][0] <== R3[0];
+    core.Rs[2][1] <== R3[1];
+    core.Rs[3][0] <== R4[0];
+    core.Rs[3][1] <== R4[1];
+    core.b <== b;
+    core.c <== c;
+    core.Cmsg <== Cmsg;
+    core.C0[0] <== C0[0];
+    core.C0[1] <== C0[1];
+    core.ek[0] <== ek[0];
+    core.ek[1] <== ek[1];
+    core.rho <== rho;
     for (var i = 0; i < n; i++) {
-        witnessBits[i] = Num2Bits(bitLength);
-        witness[i] ==> witnessBits[i].in;
-        for (var j = 0; j < bitLength; j++) {
-            witnessBits[i].out[j] ==> hashWitness.in[i * bitLength + j];
-        }
+        core.witness[i] <== witness[i];
     }
-
-    component hashVal = Bits2Num(bitLength);
-    for (var j = 0; j < bitLength; j++) {
-        hashVal.in[j] <== hashWitness.out[j];
-    }
-
-    var msg = hashVal.out;
-
-    // ========================================================================
-    // STEP 2: Verify nonce coefficient b = PoseidonSponge11(X, R1, R2, R3, R4, msg)
-    // ========================================================================
-    log("Step 2: Verifying nonce coefficient b (Poseidon sponge 11)");
-
-    component hashB = PoseidonSponge11();
-    hashB.in[0] <== X[0];
-    hashB.in[1] <== X[1];
-    hashB.in[2] <== R1[0];
-    hashB.in[3] <== R1[1];
-    hashB.in[4] <== R2[0];
-    hashB.in[5] <== R2[1];
-    hashB.in[6] <== R3[0];
-    hashB.in[7] <== R3[1];
-    hashB.in[8] <== R4[0];
-    hashB.in[9] <== R4[1];
-    hashB.in[10] <== msg;
-
-    b === hashB.out;
-
-    // ========================================================================
-    // STEP 3: Compute R = R1 + b·R2 + b²·R3 + b³·R4
-    // ========================================================================
-    log("Step 3: Computing R = R1 + b*R2 + b^2*R3 + b^3*R4");
-
-    // b^2, b^3
-    signal b2;
-    b2 <== b * b;
-    signal b3;
-    b3 <== b2 * b;
-
-    // b * R2
-    component bR2 = Secp256k1Mul();
-    bR2.scalar <== b;
-    bR2.xP <== R2[0];
-    bR2.yP <== R2[1];
-
-    // b^2 * R3
-    component b2R3 = Secp256k1Mul();
-    b2R3.scalar <== b2;
-    b2R3.xP <== R3[0];
-    b2R3.yP <== R3[1];
-
-    // b^3 * R4
-    component b3R4 = Secp256k1Mul();
-    b3R4.scalar <== b3;
-    b3R4.xP <== R4[0];
-    b3R4.yP <== R4[1];
-
-    // R1 + b*R2
-    component addR12 = Secp256k1AddComplete();
-    addR12.xP <== R1[0];
-    addR12.yP <== R1[1];
-    addR12.xQ <== bR2.outX;
-    addR12.yQ <== bR2.outY;
-
-    // (R1 + b*R2) + b^2*R3
-    component addR123 = Secp256k1AddComplete();
-    addR123.xP <== addR12.outX;
-    addR123.yP <== addR12.outY;
-    addR123.xQ <== b2R3.outX;
-    addR123.yQ <== b2R3.outY;
-
-    // (R1 + b*R2 + b^2*R3) + b^3*R4
-    component R_eff = Secp256k1AddComplete();
-    R_eff.xP <== addR123.outX;
-    R_eff.yP <== addR123.outY;
-    R_eff.xQ <== b3R4.outX;
-    R_eff.yQ <== b3R4.outY;
-
-    // ========================================================================
-    // STEP 4: Verify DHIES encryption
-    // ========================================================================
-    component ek_rho = Secp256k1Mul();
-    ek_rho.scalar <== rho;
-    ek_rho.xP <== ek[0];
-    ek_rho.yP <== ek[1];
-
-    component g_pow_rho = Secp256k1Mul();
-    g_pow_rho.scalar <== rho;
-    g_pow_rho.xP <== G[0];
-    g_pow_rho.yP <== G[1];
-
-    C0[0] === g_pow_rho.outX;
-    C0[1] === g_pow_rho.outY;
-
-    // ========================================================================
-    // STEP 5: Derive blinding factors
-    // ========================================================================
-    component pEx = PoseidonEx(2, 3);
-    pEx.initialState <== 0;
-    pEx.inputs[0] <== ek_rho.outX;
-    pEx.inputs[1] <== ek_rho.outY;
-
-    var alpha = pEx.out[0];
-    var beta = pEx.out[2];
-    var msg_blind = pEx.out[2];
-
-    Cmsg === msg + msg_blind;
-
-    // ========================================================================
-    // STEP 6: Compute blinded nonce R' = R + alpha*G + beta*X
-    // ========================================================================
-    component alpha_G = Secp256k1Mul();
-    alpha_G.scalar <== alpha;
-    alpha_G.xP <== G[0];
-    alpha_G.yP <== G[1];
-
-    component beta_X = Secp256k1Mul();
-    beta_X.scalar <== beta;
-    beta_X.xP <== X[0];
-    beta_X.yP <== X[1];
-
-    component add1 = Secp256k1AddComplete();
-    add1.xP <== alpha_G.outX;
-    add1.yP <== alpha_G.outY;
-    add1.xQ <== beta_X.outX;
-    add1.yQ <== beta_X.outY;
-
-    component add2 = Secp256k1AddComplete();
-    add2.xP <== add1.outX;
-    add2.yP <== add1.outY;
-    add2.xQ <== R_eff.outX;
-    add2.yQ <== R_eff.outY;
-
-    // ========================================================================
-    // STEP 7: Verify challenge c = H(R', X, m) + beta mod q
-    // ========================================================================
-    component hash = Sha256(bitLength * 3);
-
-    component Rbits = Num2Bits(bitLength);
-    add2.outX ==> Rbits.in;
-    for (var i = 0; i < bitLength; i++) {
-        Rbits.out[i] ==> hash.in[i];
-    }
-
-    component Xbits = Num2Bits(bitLength);
-    X[0] ==> Xbits.in;
-    for (var i = 0; i < bitLength; i++) {
-        Xbits.out[i] ==> hash.in[bitLength + i];
-    }
-
-    component msgbits = Num2Bits(bitLength);
-    msg ==> msgbits.in;
-    for (var i = 0; i < bitLength; i++) {
-        msgbits.out[i] ==> hash.in[(bitLength * 2) + i];
-    }
-
-    component shaOutputAsNumber = Bits2Num(bitLength);
-    for (var i = 0; i < bitLength; i++) {
-        hash.out[i] ==> shaOutputAsNumber.in[i];
-    }
-
-    component addModq = add_mod_q(64, 4);
-    addModq.a <== shaOutputAsNumber.out;
-    addModq.b <== beta;
-
-    c === addModq.c;
-
-    log("=== BMuSig2 4-Nonce NIZK verification complete! ===");
 }
 
 // ============================================================================

@@ -180,9 +180,9 @@ impl BlindProtocolSigner for BMuSig2Signer {
                 // before providing their partial signature.
                 // 
                 // The proof demonstrates that the user:
-                // 1. Computed b = H_non(X_agg, R1, R2, m) correctly
-                // 2. Computed c = H_sig(X_agg, R', m) + β correctly  
-                // 3. The commitment C encrypts (m, α, β) correctly
+                // 1. Computed b = H_non(X_agg, R'_1, ..., R'_nu, m) over the blinded nonces
+                // 2. Computed c = H_sig(X_agg, R', m) + β with R' = Σ b^(t-1) R'_t
+                // 3. The commitment C encrypts (m, α_1..α_nu, β) correctly
                 //
                 // Without this check, a malicious user could extract signatures
                 // that can be forged, breaking the blindness property.
@@ -217,7 +217,8 @@ impl BlindProtocolSigner for BMuSig2Signer {
 struct BMuSig2UserState {
     message: Vec<u8>,
     witness_data: [[u8; 32]; 1],
-    alpha: Fr,              // Blinding factor for signature
+    alphas: Vec<Fr>,        // Per-nonce blinding factors alpha_1..alpha_nu
+    alpha_eff: Fr,          // Effective blinding factor alpha = sum alpha_t b^(t-1) (set in round 2)
     beta: Fr,               // Blinding factor for challenge
     rho: Fr,                // Encryption randomness (for NIZK witness)
     agg_pubkey: Projective, // X_agg = Σ a_i * X_i
@@ -228,8 +229,8 @@ struct BMuSig2UserState {
 
     // Cached from Round 1 responses
     nonce_aggs: Vec<Projective>, // [R1_agg, R2_agg] or [R1_agg..R4_agg]
-    nonce_coef: Fr,         // b = H_non(X_agg, R1_agg, ..., m)
-    r_prime: Projective,    // R' = R + α*G + β*X_agg
+    nonce_coef: Fr,         // b = H_non(X_agg, R'_1, ..., R'_nu, m)  (blinded nonces)
+    r_prime: Projective,    // R' = sum b^(t-1) R'_t = R + α*G + β*X_agg
     c_prime: Fr,            // c' = H_sig(X_agg, R', m)
     s_final: Fr,            // Final unblinded signature scalar
 }
@@ -316,18 +317,18 @@ impl BlindProtocolUser for BMuSig2User {
                 // Compute ek_rho = ek * rho (shared secret for DHIES)
                 let ek_rho = (ek * rho).into_affine();
                 
-                // Derive alpha, beta from Poseidon(ek_rho)
+                // Derive alpha_1..alpha_nu, beta from Poseidon(ek_rho)
+                // (revised construction: one blinding factor per nonce)
                 let (ek_rho_x_bytes, ek_rho_y_bytes) = ark_point_to_bytes(&ek_rho);
                 let ek_rho_x = bytes_to_secq_fe(&ek_rho_x_bytes);
                 let ek_rho_y = bytes_to_secq_fe(&ek_rho_y_bytes);
-                let (alpha_secq, _, beta_secq) = compute_poseidon_blinding(ek_rho_x, ek_rho_y);
-                
-                // Convert secq field elements to secp256k1 Fr (scalar field)
-                // Note: secq base field = secp scalar field, so this is valid
-                let alpha_bytes = secq_fe_to_bytes(&alpha_secq);
-                let beta_bytes = secq_fe_to_bytes(&beta_secq);
-                let alpha = Fr::from_le_bytes_mod_order(&alpha_bytes);
-                let beta = Fr::from_le_bytes_mod_order(&beta_bytes);
+                let o = compute_poseidon_blinding(ek_rho_x, ek_rho_y);
+
+                // Convert circuit-field elements to secp256k1 Fr (scalar field);
+                // the circuit multiplies points by the same values, i.e. mod the group order.
+                let to_fr = |fe: &SecqFieldElement| Fr::from_le_bytes_mod_order(&secq_fe_to_bytes(fe));
+                let alphas: Vec<Fr> = o[0..self.nonce_count].iter().map(to_fr).collect();
+                let beta = to_fr(&o[self.nonce_count]);
                 
                 // Build witness data (1 x 32 bytes = 32 bytes of transaction data)
                 // This is hashed inside the circuit to get the message m
@@ -341,7 +342,8 @@ impl BlindProtocolUser for BMuSig2User {
                 self.state = Some(BMuSig2UserState {
                     message: self.message.clone(),
                     witness_data,
-                    alpha,
+                    alphas,
+                    alpha_eff: Fr::zero(),
                     beta,
                     rho,
                     agg_pubkey,
@@ -383,22 +385,44 @@ impl BlindProtocolUser for BMuSig2User {
                 // Compute message hash = SHA256(witness_data)
                 let msg_hash = compute_sha256_witness(&state.witness_data);
 
-                // Compute nonce coefficient: b = H_non(X_agg, R1..Rn, msg_hash)
-                let (b, b_secq) = compute_nonce_coef_generic(&state.agg_pubkey, &nonce_aggs, &msg_hash);
+                // Blind every aggregated nonce (revised construction):
+                //   R'_1 = R_1 + α_1*G + β*X_agg,   R'_t = R_t + α_t*G  (t >= 2)
+                let blinded_nonces: Vec<Projective> = nonce_aggs.iter().enumerate()
+                    .map(|(l, r_agg)| {
+                        let mut p = *r_agg + g * state.alphas[l];
+                        if l == 0 {
+                            p += state.agg_pubkey * state.beta;
+                        }
+                        p
+                    })
+                    .collect();
+
+                // Nonce coefficient over the BLINDED nonces: b = H_non(X_agg, R'_1..R'_nu, msg_hash)
+                let (b, b_secq) = compute_nonce_coef_generic(&state.agg_pubkey, &blinded_nonces, &msg_hash);
                 state.nonce_coef = b;
 
-                // Compute effective nonce: R = Σ R_l * b^l
-                // CRITICAL: b powers must be computed in field p (matching the circuit),
-                // not in field q (Fr). The circuit does b2 <== b*b in its native field p.
+                // CRITICAL: b powers must be computed in the circuit field (matching the
+                // circuit's bpow[t] <== bpow[t-1]*b), not in Fr. The signers use the same powers.
                 let b_powers = compute_b_powers(&b_secq, nonce_count);
-                let mut r_effective = Projective::zero();
-                for (l, r_agg) in nonce_aggs.iter().enumerate() {
-                    r_effective += *r_agg * b_powers[l];
-                }
 
-                // Blind the nonce: R' = R + α*G + β*X_agg
-                let r_prime = r_effective + (g * state.alpha) + (state.agg_pubkey * state.beta);
+                // R' = Σ b^(t-1) R'_t   and   α = Σ b^(t-1) α_t
+                let mut r_prime = Projective::zero();
+                let mut alpha_eff = Fr::zero();
+                for l in 0..nonce_count {
+                    r_prime += blinded_nonces[l] * b_powers[l];
+                    alpha_eff += state.alphas[l] * b_powers[l];
+                }
                 state.r_prime = r_prime;
+                state.alpha_eff = alpha_eff;
+
+                // Sanity check: R' = R + α*G + β*X_agg with R = Σ b^(t-1) R_t (what the signers use)
+                debug_assert!({
+                    let mut r_effective = Projective::zero();
+                    for (l, r_agg) in nonce_aggs.iter().enumerate() {
+                        r_effective += *r_agg * b_powers[l];
+                    }
+                    r_prime == r_effective + g * alpha_eff + state.agg_pubkey * state.beta
+                }, "R' != R + alpha*G + beta*X");
 
                 // Compute challenge: c' = SHA256(R'.x || X.x || msg_hash)
                 let c_prime = compute_challenge_circuit(&r_prime, &state.agg_pubkey, &msg_hash);
@@ -455,8 +479,8 @@ impl BlindProtocolUser for BMuSig2User {
                     }
                 }
                 
-                // Unblind: s' = s_agg + α
-                let s_final = s_agg + state.alpha;
+                // Unblind: s' = s_agg + α  with α = Σ b^(t-1) α_t
+                let s_final = s_agg + state.alpha_eff;
                 state.s_final = s_final;
                 
                 Ok(None) // Protocol complete
@@ -548,10 +572,18 @@ fn poseidon_sponge_n(inputs: &[SecqFieldElement]) -> SecqFieldElement {
 }
 
 
-fn compute_poseidon_blinding(x: SecqFieldElement, y: SecqFieldElement) -> (SecqFieldElement, SecqFieldElement, SecqFieldElement) {
+/// Derive six pseudorandom circuit-field elements from the KEM key S = rho*ek.
+/// Must match `SecpDeriveBlinding` in
+/// circom_circuits/BMuSig2_secp256k1/bmusig2_secp256k1_blind_core.circom:
+///   kappa  = Poseidon(S.x, S.y)
+///   o[0..3] = PoseidonEx(kappa, 0),  o[3..6] = PoseidonEx(kappa, 1)
+/// For nu nonces: alpha_t = o[t-1] (t = 1..nu), beta = o[nu], msg_blind = o[nu+1].
+fn compute_poseidon_blinding(x: SecqFieldElement, y: SecqFieldElement) -> [SecqFieldElement; 6] {
     use poseidon::poseidon_k256::hash_full_state;
-    let state = hash_full_state(&[x, y]);
-    (state[0], state[1], state[2])
+    let kappa = poseidon_hash(&[x, y]);
+    let p0 = hash_full_state(&[kappa, SecqFieldElement::zero()]);
+    let p1 = hash_full_state(&[kappa, SecqFieldElement::one()]);
+    [p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]]
 }
 
 /// Compute nonce coefficient: b = PoseidonSponge7(X.x, X.y, R1.x, R1.y, R2.x, R2.y, msg)
@@ -566,9 +598,10 @@ fn compute_nonce_coef(
     compute_nonce_coef_generic(x_agg, &[*r1_agg, *r2_agg], msg_hash).0
 }
 
-/// Compute nonce coefficient for any nonce count:
-/// 2-nonce: b = PoseidonSponge7(X.x, X.y, R1.x, R1.y, R2.x, R2.y, msg)
-/// 4-nonce: b = PoseidonSponge11(X.x, X.y, R1.x, R1.y, R2.x, R2.y, R3.x, R3.y, R4.x, R4.y, msg)
+/// Compute nonce coefficient for any nonce count over the given points
+/// (in the revised construction these are the BLINDED nonces R'_t):
+/// 2-nonce: b = PoseidonSponge7(X.x, X.y, P1.x, P1.y, P2.x, P2.y, msg)
+/// 4-nonce: b = PoseidonSponge11(X.x, X.y, P1.x, P1.y, ..., P4.x, P4.y, msg)
 ///
 /// Returns (b_fr, b_secq) where b_fr is for protocol use and b_secq is the raw
 /// field-p value needed for computing b^2, b^3 correctly (matching the circuit).
@@ -742,7 +775,8 @@ fn build_public_inputs(state: &BMuSig2UserState, c_blinded: Fr) -> BMuSig2Public
     let ek_rho_x = bytes_to_secq_fe(&ek_rho_x_bytes);
     let ek_rho_y = bytes_to_secq_fe(&ek_rho_y_bytes);
 
-    let (_alpha, _, msg_blind) = compute_poseidon_blinding(ek_rho_x, ek_rho_y);
+    let nonce_count = state.nonce_aggs.len();
+    let msg_blind = compute_poseidon_blinding(ek_rho_x, ek_rho_y)[nonce_count + 1];
 
     let msg_bytes = compute_sha256_witness(&state.witness_data);
     let msg_fe = bytes_to_secq_fe(&msg_bytes);

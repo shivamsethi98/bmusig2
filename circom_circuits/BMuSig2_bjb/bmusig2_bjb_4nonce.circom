@@ -1,4 +1,12 @@
 // BJB_BMuSig2: 4-Nonce Blind Multi-Signature NIZK Circuit for Baby Jubjub
+//
+// Revised blinded-nonce construction. The circuit proves
+//   R'_1 = R_1 + alpha_1*G + beta*X,  R'_t = R_t + alpha_t*G  (t >= 2)
+//   b    = H_non(X, R'_1, ..., R'_4, m)
+//   R'   = sum_t b^(t-1) R'_t
+//   c    = H_sig(R', X, m) + beta  mod q
+//   C0   = rho*G,  Cmsg = m + msg_blind,  (alpha_t, beta, msg_blind) derived from rho*ek
+// All logic lives in bmusig2_bjb_blind_core.circom.
 
 pragma circom 2.1.6;
 
@@ -9,6 +17,7 @@ include "../circomlib/circuits/bitify.circom";
 include "../circomlib/circuits/poseidon.circom";
 include "../circomlib/circuits/comparators.circom";
 include "../circomlib/circuits/gates.circom";
+include "bmusig2_bjb_blind_core.circom";
 
 // ============================================================================
 // POSEIDON SPONGE FOR 11 ELEMENTS (for 4-nonce MuSig2 nonce coefficient)
@@ -288,135 +297,56 @@ template ModSubThree(n) {
 }
 
 // ============================================================================
-// BJB 4-NONCE BMuSig2 MAIN TEMPLATE
+// BJB BMuSig2 MAIN TEMPLATE (4 nonces) -- revised blinded-nonce construction
 // ============================================================================
+// Thin wrapper that keeps the input names used by schemes/bjb_bmusig2/nizk.rs and
+// forwards everything to BJB_BMuSig2_BlindCore (see bmusig2_bjb_blind_core.circom).
 template BJB_BMuSig2_4Nonce(n) {
     // PUBLIC INPUTS
-    signal input X[2];
+    signal input X[2];          // Aggregated public key
     signal input R1[2];
     signal input R2[2];
     signal input R3[2];
     signal input R4[2];
-    signal input R[2];          // Aggregated nonce R = R1 + b·R2 + b²·R3 + b³·R4
-    signal input b;
-    signal input c;
-    signal input Cmsg;
-    signal input C0[2];
-    signal input ek[2];
+    signal input R[2];          // R = sum b^(t-1) R_t (unblinded, recomputed by signers)
+    signal input b;             // Nonce coefficient b = H_non(X, R'_1, ..., R'_4, m)
+    signal input c;             // Blinded challenge
+    signal input Cmsg;          // Encrypted message
+    signal input C0[2];         // ElGamal C0 = rho*G
+    signal input ek[2];         // Encryption public key
 
     // PRIVATE INPUTS
-    signal input rho;
-    signal input witness[n];
-    signal input k_hint;
+    signal input rho;           // Encryption randomness
+    signal input witness[n];    // Message data, m = Poseidon(witness)
+    signal input k_hint;        // Quotient for c = H + beta mod q
 
-    var bits = 254;
-    var i;
-    var base[2] = [5299619240641551281634865583518297030282874472190772894086521144482721001553,
-            16950150798460657717958625567821834550301663161624707787222815936182638968203];
-
-    // STEP 1: Hash witness to get message
-    component hashWitness = Poseidon(n);
+    component core = BJB_BMuSig2_BlindCore(4, n);
+    core.X[0] <== X[0];
+    core.X[1] <== X[1];
+    core.Rs[0][0] <== R1[0];
+    core.Rs[0][1] <== R1[1];
+    core.Rs[1][0] <== R2[0];
+    core.Rs[1][1] <== R2[1];
+    core.Rs[2][0] <== R3[0];
+    core.Rs[2][1] <== R3[1];
+    core.Rs[3][0] <== R4[0];
+    core.Rs[3][1] <== R4[1];
+    core.R[0] <== R[0];
+    core.R[1] <== R[1];
+    core.b <== b;
+    core.c <== c;
+    core.Cmsg <== Cmsg;
+    core.C0[0] <== C0[0];
+    core.C0[1] <== C0[1];
+    core.ek[0] <== ek[0];
+    core.ek[1] <== ek[1];
+    core.rho <== rho;
     for (var i = 0; i < n; i++) {
-        hashWitness.inputs[i] <== witness[i];
+        core.witness[i] <== witness[i];
     }
-    var msg = hashWitness.out;
-
-    // STEP 2: Verify nonce coefficient b = H_non(X, R1, R2, R3, R4, m)
-    component hashB = PoseidonSponge11();
-    hashB.in[0] <== X[0];
-    hashB.in[1] <== X[1];
-    hashB.in[2] <== R1[0];
-    hashB.in[3] <== R1[1];
-    hashB.in[4] <== R2[0];
-    hashB.in[5] <== R2[1];
-    hashB.in[6] <== R3[0];
-    hashB.in[7] <== R3[1];
-    hashB.in[8] <== R4[0];
-    hashB.in[9] <== R4[1];
-    hashB.in[10] <== msg;
-
-    b === hashB.out;
-
-    // STEP 3: R is passed as public input (computed off-chain)
-    signal R_eff_x;
-    signal R_eff_y;
-    R_eff_x <== R[0];
-    R_eff_y <== R[1];
-
-    // STEP 4: ElGamal - C0 = g^rho, S = ek^rho
-    component n2b_rho = Num2Bits(251);
-    n2b_rho.in <== rho;
-
-    component ek_rho = EscalarMulAny(251);
-    ek_rho.p[0] <== ek[0];
-    ek_rho.p[1] <== ek[1];
-    for (i = 0; i < 251; i++) {
-        n2b_rho.out[i] ==> ek_rho.e[i];
-    }
-
-    component g_pow_rho = EscalarMulFix(251, base);
-    for (i = 0; i < 251; i++) {
-        n2b_rho.out[i] ==> g_pow_rho.e[i];
-    }
-
-    C0[0] === g_pow_rho.out[0];
-    C0[1] === g_pow_rho.out[1];
-
-    // STEP 5: Derive blinding factors from PoseidonEx
-    component pEx = PoseidonEx(2, 3);
-    pEx.initialState <== 0;
-    pEx.inputs[0] <== ek_rho.out[0];
-    pEx.inputs[1] <== ek_rho.out[1];
-
-    var alpha = pEx.out[0];
-    var beta = pEx.out[1];
-    var msg_blind = pEx.out[2];
-
-    // STEP 6: Verify encrypted message
-    Cmsg === msg + msg_blind;
-
-    // STEP 7: Compute R' = R + alpha*G + beta*X
-    component n2b_alpha = Num2Bits(bits);
-    component alpha_G = EscalarMulFix(bits, base);
-    pEx.out[0] ==> n2b_alpha.in;
-    for (i = 0; i < bits; i++) {
-        n2b_alpha.out[i] ==> alpha_G.e[i];
-    }
-
-    component n2b_beta = Num2Bits(bits);
-    component beta_X = EscalarMulAny(bits);
-    beta_X.p[0] <== X[0];
-    beta_X.p[1] <== X[1];
-    pEx.out[1] ==> n2b_beta.in;
-    for (i = 0; i < bits; i++) {
-        n2b_beta.out[i] ==> beta_X.e[i];
-    }
-
-    component add1 = BabyAdd();
-    add1.x1 <== alpha_G.out[0];
-    add1.y1 <== alpha_G.out[1];
-    add1.x2 <== beta_X.out[0];
-    add1.y2 <== beta_X.out[1];
-
-    component add2 = BabyAdd();
-    add2.x1 <== add1.xout;
-    add2.y1 <== add1.yout;
-    add2.x2 <== R_eff_x;
-    add2.y2 <== R_eff_y;
-
-    // STEP 8: Verify c = H(R'.x, X.x, msg) + beta mod q
-    component hash = Poseidon(3);
-    hash.inputs[0] <== add2.xout;
-    hash.inputs[1] <== X[0];
-    hash.inputs[2] <== msg;
-
-    component verifyC = verify_c_mod_q();
-    verifyC.hash_out <== hash.out;
-    verifyC.beta <== beta;
-    verifyC.c <== c;
-    verifyC.k_hint <== k_hint;
+    core.k_hint <== k_hint;
 }
 
-// Public inputs: X[2], R1[2], R2[2], R3[2], R4[2], R[2], b, c, Cmsg, C0[2], ek[2]
-// Count: 2+2+2+2+2+2+1+1+1+2+2 = 19 elements
+// Public inputs: X, R1, R2, R3, R4, R, b, c, Cmsg, C0, ek
+// Count: 19 field elements
 component main {public [X, R1, R2, R3, R4, R, b, c, Cmsg, C0, ek]} = BJB_BMuSig2_4Nonce(1);
