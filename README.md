@@ -167,6 +167,8 @@ cd ..
 
 ## Running Benchmarks
 
+Measured results for the nu = 4 construction (paper Tables 3, 5, 6 and Fig. 4) are in [BENCHMARKS.md](BENCHMARKS.md).
+
 Benchmark note: the earlier reported timing numbers in this project were collected from unoptimized Rust binaries using Cargo's default debug profile, i.e. `cargo run` without `--release`. This matters a lot for Spartan in particular: `--release` enables LLVM optimizations and can reduce proof generation time by roughly an order of magnitude versus debug mode. For consistency with previously reported results, use debug mode for all schemes when reproducing those numbers; use `--release` only when measuring optimized implementation performance.
 
 ### End-to-End Tests
