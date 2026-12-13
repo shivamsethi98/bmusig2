@@ -97,6 +97,11 @@ impl BMuSig2Signer {
     /// Set the key set: computes this signer's key aggregation coefficient and
     /// the aggregated public key X that the signer later puts into the statement.
     pub fn set_key_agg_coef(&mut self, all_pubkeys: &[Affine]) {
+        assert!(
+            all_pubkeys.iter().all(is_valid_pubkey),
+            "signer public keys must be valid, non-identity curve points"
+        );
+        assert!(all_pubkeys.contains(&self.public_key), "key set does not contain this signer's key");
         self.key_agg_coef = compute_key_agg_coef(all_pubkeys, &self.public_key);
         self.agg_pubkey = Some(aggregate_pubkeys(all_pubkeys).into_affine());
     }
@@ -337,6 +342,11 @@ impl BMuSig2User {
     /// User with an explicit setup parameter `ek` (must be the signers' `ek`).
     pub fn with_setup(signer_pubkeys: Vec<Affine>, message: Vec<u8>, workspace_root: String, nonce_count: usize, ek: Affine) -> Self {
         assert!(nonce_count == 2 || nonce_count == 4, "nonce_count must be 2 or 4");
+        assert!(message.len() <= 32, "BMuSig2 (Spartan) signs at most 32 bytes (hash the message first)");
+        assert!(
+            !signer_pubkeys.is_empty() && signer_pubkeys.iter().all(is_valid_pubkey),
+            "signer public keys must be valid, non-identity curve points"
+        );
         BMuSig2User {
             signer_pubkeys,
             message,
@@ -784,6 +794,12 @@ fn aggregate_pubkeys(all_keys: &[Affine]) -> Projective {
     agg
 }
 
+/// A public key must be a point on the curve other than the identity.
+/// (secp256k1 has cofactor 1, so on-curve implies in the group.)
+fn is_valid_pubkey(p: &Affine) -> bool {
+    !p.is_zero() && p.is_on_curve()
+}
+
 /// Deserialize a compressed point; rejects malformed encodings, points off the
 /// curve and the point at infinity. (secp256k1 has cofactor 1.)
 fn try_point_from_bytes(data: &[u8]) -> Option<Affine> {
@@ -994,7 +1010,17 @@ pub fn compute_sha256_witness(witness: &[[u8; 32]; 1]) -> [u8; 32] {
 /// Convert a message to witness_data format
 /// This pads/truncates the message to 32 bytes (1 x 32-byte chunk)
 /// which is the format the circuit expects
+///
+/// Messages longer than 32 bytes are rejected: truncating them would make every
+/// message with the same first 32 bytes share one signature. Hash long messages
+/// to 32 bytes before signing. Shorter messages are zero-padded, so a message
+/// and the same message with trailing zero bytes are the same signed value.
 pub fn compute_witness_data(message: &[u8]) -> [[u8; 32]; 1] {
+    assert!(
+        message.len() <= 32,
+        "BMuSig2 (Spartan) signs at most 32 bytes; got {} bytes (hash the message first)",
+        message.len()
+    );
     let mut witness_data = [[0u8; 32]; 1];
     for (i, b) in message.iter().enumerate().take(32) {
         witness_data[0][i] = *b;
@@ -1283,10 +1309,26 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "at most 32 bytes")]
+    fn test_long_message_is_rejected() {
+        // 33 bytes: truncation would make it collide with its 32-byte prefix
+        compute_witness_data(&[7u8; 33]);
+    }
+
+    #[test]
+    #[should_panic(expected = "valid, non-identity")]
+    fn test_identity_public_key_is_rejected() {
+        let mut signer = BMuSig2Signer::new(Fr::from(5u64));
+        let keys = [signer.public_key, Affine::identity()];
+        signer.set_key_agg_coef(&keys);
+    }
+
+    #[test]
     fn test_default_nonce_count_is_4() {
         assert_eq!(DEFAULT_NONCE_COUNT, 4);
         assert_eq!(BMuSig2Signer::new(Fr::from(7u64)).nonce_count(), 4);
-        assert_eq!(BMuSig2User::new(vec![], vec![]).nonce_count(), 4);
+        let signer = BMuSig2Signer::new(Fr::from(7u64));
+        assert_eq!(BMuSig2User::new(vec![signer.public_key], vec![]).nonce_count(), 4);
     }
 
     // ------------------------------------------------------------------

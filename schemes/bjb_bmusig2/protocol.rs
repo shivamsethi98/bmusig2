@@ -173,12 +173,18 @@ pub fn to_ark_affine(p: &EdwardsProjective) -> EdwardsAffine {
 
 
 
+/// Domain tag for the key-aggregation coefficient hash.
+const KEY_AGG_TAG: &[u8] = b"BMuSig2/BJB/KeyAgg";
+
 pub fn compute_key_agg_coeff(all_pks: &[EdwardsAffine], pk_i: &EdwardsAffine) -> BN254Fr {
     use crate::poseidon::PoseidonHasher;
     
     let hasher = PoseidonHasher::new();
     
-    let mut k_hash = BN254Fr::from(0u64);
+    // Domain tag: the same Poseidon(3) also computes the signature challenge
+    // H_sig(R'.x, X.x, m), so the key-aggregation hash starts from a distinct
+    // constant instead of 0.
+    let mut k_hash = BN254Fr::from_le_bytes_mod_order(KEY_AGG_TAG);
     for pk in all_pks {
         k_hash = hasher.hash3(&k_hash, &pk.x, &pk.y);
     }
@@ -302,7 +308,12 @@ impl BJBMuSig2Signer {
     /// Set the key set: computes this signer's key aggregation coefficient and
     /// the aggregated key X that the signer later puts into the statement.
     pub fn set_key_agg_coeff(&mut self, all_pks: &[EdwardsAffine]) {
+        // Every key must be in the prime-order subgroup: the circuit's
+        // EscalarMulAny(beta, X) is only sound for subgroup points, and a key
+        // with a small-order component would make X one.
+        assert!(all_pks.iter().all(is_valid_point), "public key is not a valid group element");
         let my_pk = self.public_key();
+        assert!(all_pks.contains(&my_pk), "key set does not contain this signer's key");
         self.key_agg_coeff = Some(compute_key_agg_coeff(all_pks, &my_pk));
         self.x_agg = Some(aggregate_public_keys_musig2(all_pks));
     }
@@ -990,6 +1001,17 @@ mod tests {
         assert!(is_valid_point(&ek));
         assert_eq!(ek, setup_encryption_key());
         assert_ne!(ek, to_affine(&generator()));
+    }
+
+    #[test]
+    #[should_panic(expected = "not a valid group element")]
+    fn test_small_order_public_key_is_rejected() {
+        let mut rng = test_rng();
+        let mut signer = BJBMuSig2Signer::new(&mut rng);
+        // (0, -1) is on the curve and has order 2
+        let low_order = EdwardsAffine::new_unchecked(BN254Fr::from(0u64), -BN254Fr::from(1u64));
+        let keys = [signer.public_key(), low_order];
+        signer.set_key_agg_coeff(&keys);
     }
 
     #[test]

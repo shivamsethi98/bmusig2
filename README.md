@@ -114,6 +114,9 @@ foundryup
 ```bash
 cd circom_circuits
 git clone https://github.com/iden3/circomlib.git
+# Pinned: includes the November 2026 EscalarMulFix/EscalarMulAny edge-case fixes.
+# Constraint counts are unchanged (28,550 / 44,036 for the BJB circuits).
+git -C circomlib checkout 8852c3bc91e3ede890f2143f36457b25302abce2
 
 # Copy secq256k1 Poseidon files into circomlib (used by Spartan/secp256k1 circuits)
 cp -f poseidon_secq.circom poseidon_constants_secq.circom circomlib/circuits/
@@ -247,6 +250,26 @@ cargo test -p bjb_bmusig2 -p bmusig_spartan
 cargo test --release -p bjb_bmusig2 -- --ignored test_protocol_with_nizk --test-threads 1
 cargo test --release -p bmusig_spartan -- --ignored test_bmusig2_nizk_flow --test-threads 1
 ```
+
+## Audit, December 2026
+
+A review of the ν = 4 code (circuits, both protocol crates, the Solidity verifier and dependencies) led to these changes:
+
+- **Spartan verifier hardening.** `nizk::verify` treats a panic inside the Spartan verifier as a rejected proof (the vendored verifier uses `assert_eq!` on prover-controlled values) and bounds the size of a deserialized proof, so a malformed proof cannot crash a signer or make it allocate without limit.
+- **Message length (Spartan).** Messages longer than 32 bytes are rejected instead of silently truncated. Truncation made all messages with the same first 32 bytes share one signature. Hash long messages first.
+- **Public-key validation.** Signers and the user reject key sets that contain an invalid, identity or (BJB) small-order key, or that do not contain the signer's own key.
+- **Key-aggregation domain tag (BJB).** The key-aggregation hash starts from a tag instead of 0, because the same Poseidon(3) also computes the signature challenge. Aggregated keys therefore differ from earlier versions.
+- **On-chain verifier.** `BMuSig2Verifier.sol` rejects `s' = 0`, `s' >= n` (signature malleability) and points `R'`, `X` that are not on the curve. This adds a few hundred gas per verification.
+- **Dependencies.** `Cargo.lock` is updated to the newest versions that build with Rust 1.88, and circomlib is pinned (step 1 of Setup).
+
+Still open (not fixed here):
+
+- `wasmtime` 8.0.1 (Spartan witness generation) and some transitive dependencies of `ethers` have open RustSec advisories. They run only trusted, locally compiled inputs in this benchmark; a deployment should move to current versions.
+- The Groth16 setup runs in-process. A deployment needs a setup ceremony, and blindness against a setup run by the signers needs a subversion-zero-knowledge argument.
+- arkworks scalar arithmetic is not constant-time, so a signer's key and nonces are exposed to timing side channels.
+- A signer keeps one open session; a new first-round request discards the previous one.
+- The on-chain verifier takes `X` from the caller. A contract that uses it must compare `X` with the key it expects.
+- The secp256k1 circuit uses `Num2Bits(256)` in a 256-bit field for hash inputs; the decomposition is not unique for values below 2^32 + 977, which the prover reaches with negligible probability.
 
 ## Project Structure
 

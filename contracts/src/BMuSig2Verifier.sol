@@ -49,6 +49,11 @@ contract BMuSig2SpartanVerifierOptimized {
         uint256 cXx,
         uint256 cXy
     ) public pure returns (bool valid) {
+        // Reject malleable or malformed inputs: s' must be canonical (s' and
+        // s' + n would otherwise both verify) and R', X must be curve points.
+        if (sPrime == 0 || sPrime >= NN) return false;
+        if (!_onCurve(rPrimeX, rPrimeY) || !_onCurve(xAggX, xAggY)) return false;
+
         // Compute challenge using standard SHA256
         uint256 c = computeChallenge(rPrimeX, xAggX, msgHash);
         
@@ -87,6 +92,11 @@ contract BMuSig2SpartanVerifierOptimized {
         uint256 cXx,
         uint256 cXy
     ) public pure returns (bool valid) {
+        // Reject malleable or malformed inputs: s' must be canonical (s' and
+        // s' + n would otherwise both verify) and R', X must be curve points.
+        if (sPrime == 0 || sPrime >= NN) return false;
+        if (!_onCurve(rPrimeX, rPrimeY) || !_onCurve(xAggX, xAggY)) return false;
+
         uint256 c = computeChallenge(rPrimeX, xAggX, msgHash);
         
         // Verify witness: s' * CIRCUIT_G == (sGx, sGy)
@@ -105,6 +115,13 @@ contract BMuSig2SpartanVerifierOptimized {
         (uint256 rhsX, uint256 rhsY) = EcrecoverEcMul.ecAdd(rPrimeX, rPrimeY, cXx, cXy);
         
         valid = (sGx == rhsX && sGy == rhsY);
+    }
+
+    /// y^2 == x^3 + 7 (mod p) with canonical coordinates
+    function _onCurve(uint256 x, uint256 y) internal pure returns (bool) {
+        if (x >= PP || y >= PP) return false;
+        uint256 rhs = addmod(mulmod(mulmod(x, x, PP), x, PP), 7, PP);
+        return mulmod(y, y, PP) == rhs;
     }
 
     // ========== Challenge Computation ==========
