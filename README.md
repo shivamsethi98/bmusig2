@@ -58,17 +58,6 @@ The circuits changed, so previously generated R1CS/WASM files, proving keys and 
 
 > **Benchmarks:** the circuits are larger than in the previous version (nu extra fixed-base multiplications `alpha_t*G`, and `R'` is now computed from the blinded nonces). Constraint counts, proving times and proof sizes reported earlier must be re-measured.
 
-## Security Notes
-
-Fixes carried over from the earlier `security_fixes` commit (ca910fa, branches `4variant` / `interview`) that still apply to the ν = 4 construction:
-
-- **Groth16 setup.** Proving and verifying keys come from the one-time setup in `init_circuit*`. `prove()` used to generate fresh parameters for every proof and `verify()` preferred the key from the most recent `prove()` call, which hands the prover the simulation trapdoor and lets it "prove" false statements. Both now use only the setup keys. The benchmark still runs that setup in-process; a deployment needs a trusted or subversion-zero-knowledge setup (FW24 §5.1).
-- **Spartan initialization race.** Concurrent `init_circuit*` callers no longer fail when another thread wins the race to set the loaded R1CS.
-
-The other items of that commit are already covered by the ν = 4 code: commit-before-nonces, a signer-built statement, single-use sessions, a hash-to-curve `ek`, independent blinding values and the constrained `Kay()` decomposition. Its masked nonce coefficient (`b = H_non + gamma`) is not ported: the ν = 4 specification hashes the blinded nonces instead.
-
-Known limitations: signatures are Schnorr over secp256k1 but not BIP340-compatible (non-standard generator, untagged challenge hash, no even-y handling, custom key aggregation). The code is a research prototype and has not been audited.
-
 ## Requirements
 
 ### Rust
@@ -251,25 +240,7 @@ cargo test --release -p bjb_bmusig2 -- --ignored test_protocol_with_nizk --test-
 cargo test --release -p bmusig_spartan -- --ignored test_bmusig2_nizk_flow --test-threads 1
 ```
 
-## Audit, December 2026
-
-A review of the ν = 4 code (circuits, both protocol crates, the Solidity verifier and dependencies) led to these changes:
-
-- **Spartan verifier hardening.** `nizk::verify` treats a panic inside the Spartan verifier as a rejected proof (the vendored verifier uses `assert_eq!` on prover-controlled values) and bounds the size of a deserialized proof, so a malformed proof cannot crash a signer or make it allocate without limit.
-- **Message length (Spartan).** Messages longer than 32 bytes are rejected instead of silently truncated. Truncation made all messages with the same first 32 bytes share one signature. Hash long messages first.
-- **Public-key validation.** Signers and the user reject key sets that contain an invalid, identity or (BJB) small-order key, or that do not contain the signer's own key.
-- **Key-aggregation domain tag (BJB).** The key-aggregation hash starts from a tag instead of 0, because the same Poseidon(3) also computes the signature challenge. Aggregated keys therefore differ from earlier versions.
-- **On-chain verifier.** `BMuSig2Verifier.sol` rejects `s' = 0`, `s' >= n` (signature malleability) and points `R'`, `X` that are not on the curve. This adds a few hundred gas per verification.
-- **Dependencies.** `Cargo.lock` is updated to the newest versions that build with Rust 1.88, and circomlib is pinned (step 1 of Setup).
-
-Still open (not fixed here):
-
-- `wasmtime` 8.0.1 (Spartan witness generation) and some transitive dependencies of `ethers` have open RustSec advisories. They run only trusted, locally compiled inputs in this benchmark; a deployment should move to current versions.
-- The Groth16 setup runs in-process. A deployment needs a setup ceremony, and blindness against a setup run by the signers needs a subversion-zero-knowledge argument.
-- arkworks scalar arithmetic is not constant-time, so a signer's key and nonces are exposed to timing side channels.
-- A signer keeps one open session; a new first-round request discards the previous one.
-- The on-chain verifier takes `X` from the caller. A contract that uses it must compare `X` with the key it expects.
-- The secp256k1 circuit uses `Num2Bits(256)` in a 256-bit field for hash inputs; the decomposition is not unique for values below 2^32 + 977, which the prover reaches with negligible probability.
+Security notes and the December 2026 audit summary are in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Project Structure
 
