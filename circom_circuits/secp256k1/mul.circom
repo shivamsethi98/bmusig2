@@ -123,30 +123,26 @@ template Kay() {
     signal slo <-- s & (2 ** (128) - 1);
     signal shi <-- s >> 128;
 
-    // Bind the limbs to s. Without these constraints the prover could pick
-    // (slo, shi) freely and multiply by a scalar of its choosing
-    // (yAudit spartan-ecdsa report, finding High #3).
-    component sloBits = Num2Bits(128);
-    sloBits.in <== slo;
-    component shiBits = Num2Bits(128);
-    shiBits.in <== shi;
+    // Bind the limbs to s. The upstream spartan-ecdsa template assigns slo/shi
+    // with `<--` and never constrains s == slo + shi * 2^128, which leaves the
+    // scalar unconstrained. Add the binding, 128-bit range checks and
+    // canonicity (slo + shi * 2^128 < p), so that every field element s has
+    // exactly one admissible decomposition.
+    component sloRange = Num2Bits(128);
+    sloRange.in <== slo;
+    component shiRange = Num2Bits(128);
+    shiRange.in <== shi;
     s === slo + shi * (2 ** 128);
 
-    // Canonical decomposition: (shi, slo) < p, so s + p cannot alias as s.
-    var p = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f;
-    var plo = p & ((2 ** 128) - 1);
-    var phi = p >> 128;
-    component shiLtPhi = LessThan(128);
-    shiLtPhi.in[0] <== shi;
-    shiLtPhi.in[1] <== phi;
-    component shiEqPhi = IsEqual();
-    shiEqPhi.in[0] <== shi;
-    shiEqPhi.in[1] <== phi;
-    component sloLtPlo = LessThan(128);
-    sloLtPlo.in[0] <== slo;
-    sloLtPlo.in[1] <== plo;
-    signal canonHi <== shiEqPhi.out * sloLtPlo.out;
-    shiLtPhi.out + canonHi === 1;
+    // p = 2^256 - 2^32 - 977  =>  p_hi = 2^128 - 1,  p_lo = 2^128 - 2^32 - 977
+    var p_lo = 340282366920938463463374607427473243183;
+    component shiIsMax = IsEqual();
+    shiIsMax.in[0] <== shi;
+    shiIsMax.in[1] <== 2 ** 128 - 1;
+    component sloBelow = LessThan(129);
+    sloBelow.in[0] <== slo;
+    sloBelow.in[1] <== p_lo;
+    shiIsMax.out * (1 - sloBelow.out) === 0;
 
     // Get carry bit of (slo + tQlo)
 

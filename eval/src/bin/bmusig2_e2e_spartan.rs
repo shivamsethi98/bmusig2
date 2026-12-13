@@ -232,7 +232,7 @@ fn create_signer_set(num_signers: usize, nonce_count: usize) -> (Vec<BMuSig2Sign
 async fn main() -> anyhow::Result<()> {
     println!("🧪 BMuSig2 (Spartan) End-to-End On-Chain Verification Test\n");
     
-    // Parse arguments: [num_signers] [trials] [nonces]
+    // Parse arguments: [num_signers] [trials] [nonces]   (nonces: 4 (default) or 2)
     let args: Vec<String> = std::env::args().collect();
     let num_signers: usize = if args.len() > 1 {
         args[1].parse().unwrap_or(10)
@@ -245,9 +245,9 @@ async fn main() -> anyhow::Result<()> {
         1
     };
     let nonce_count: usize = if args.len() > 3 {
-        args[3].parse().unwrap_or(2)
+        args[3].parse().unwrap_or(4)
     } else {
-        2
+        4
     };
     assert!(nonce_count == 2 || nonce_count == 4, "nonce_count must be 2 or 4");
 

@@ -18,8 +18,10 @@ demo/demo.sh     # BM_SB baseline, then BMuSig2 Option A (Groth16), then Option 
 ## Protocol (2 rounds, 4 moves)
 
 1. **Round 1:** the user encrypts (commits to) the message and blinding values; signers send nonces.
-2. **Round 2:** the user sends the blinded challenge, the masked nonce coefficient and a NIZK
-   proof that both match the round-1 commitment; each signer verifies, then returns a partial signature.
+2. **Round 2:** the user blinds each aggregated nonce, computes the nonce coefficient over the
+   blinded nonces (ν = 4 by default), and sends it with the blinded challenge and a NIZK proof that
+   both match the round-1 commitment; each signer builds the statement itself, verifies, then
+   returns a partial signature.
 3. The user unblinds and aggregates into one Schnorr signature (R, s).
 
 Committing before seeing nonces + proving consistency stops ROS-style concurrent forgeries.
@@ -30,13 +32,16 @@ Committing before seeing nonces + proving consistency stops ROS-style concurrent
 | --- | --- | --- |
 | Curve / hash | BabyJubJub / Poseidon | secp256k1 / SHA-256 |
 | Proof system | Groth16 (trusted setup) | Spartan (transparent) |
-| Constraints | 20,031 | 131,072 |
+| Constraints (ν = 4) | 44,036 | 131,072 (126,985 before padding) |
 | Proving | 3.2 s | 72.6 s |
 | Proof size | 128 B | ~27 KB |
 
 8 issuers: verification 4.5 ms (A) / 3.2 ms (B) vs 14.6 ms for BM_SB; on-chain
 verification ~97K gas for B regardless of signer count (ecrecover trick) vs ~529K for BM_SB.
 Trade-off: issuance is slower (13.8 s / 95 s).
+
+The timings above are from the earlier 2-nonce version; the ν = 4 numbers are in `BENCHMARKS.md`
+once re-measured on main. Constraint counts are current.
 
 ## Code map
 
@@ -48,8 +53,10 @@ Trade-off: issuance is slower (13.8 s / 95 s).
 | `eval/` | End-to-end and gas benchmarks |
 | `DEBUGGING_LOG.md` | Rust ↔ circuit mismatches solved (generator point, byte order, Poseidon constants) |
 
-## Security fixes (see README "Security Notes")
+## Security fixes (see README "Security Notes" and "Audit, December 2026")
 
-Masked nonce coefficient (blindness leak in the published version), independent blinding
-values, NUMS encryption key, one-time Groth16 setup, constrained circuit values, signer-side
-consistency checks. Limitations: not BIP340-compatible yet; research prototype, not audited.
+Nonce coefficient hashed over blinded nonces (fixes the blindness leak in the published
+version; replaces the earlier masked coefficient), independent blinding values, NUMS encryption
+key, one-time Groth16 setup, constrained circuit values, signer-built statement with single-use
+sessions, key-set validation, hardened Spartan and on-chain verifiers. Limitations: not
+BIP340-compatible yet; research prototype, reviewed internally but not externally audited.
