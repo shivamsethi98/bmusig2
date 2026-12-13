@@ -119,8 +119,10 @@ pub fn init_circuit_with_nonce_count(workspace_root: &str, nonce_count: usize) -
 
     let gens = NIZKGens::new(num_cons, num_vars, num_inputs);
 
-    circuit_lock.set(inst).map_err(|_| "Circuit already initialized")?;
-    gens_lock.set(gens).map_err(|_| "Generators already initialized")?;
+    // Concurrent callers may race past the check above; both load the same
+    // R1CS, so losing the race to another initializer is fine.
+    let _ = circuit_lock.set(inst);
+    let _ = gens_lock.set(gens);
 
     Ok(())
 }
@@ -269,6 +271,9 @@ pub fn prove(
     Ok(BMuSig2Proof { proof_bytes })
 }
 
+/// Upper bound on a serialized Spartan proof (real proofs are about 27 KB).
+pub const MAX_PROOF_BYTES: usize = 1 << 20;
+
 pub fn verify(
     public_inputs: &BMuSig2PublicInputs,
     proof: &BMuSig2Proof,
@@ -280,18 +285,39 @@ pub fn verify(
     let gens = gens_lock.get()
         .ok_or("Generators not initialized.")?;
 
-    let nizk_proof: NIZK = bincode::deserialize(&proof.proof_bytes)
-        .map_err(|e| format!("Failed to deserialize proof: {:?}", e))?;
+    // The proof comes from the user, so it is untrusted input: bound the
+    // allocation done by the deserializer (length prefixes inside the proof
+    // could otherwise request gigabytes) and reject oversized proofs early.
+    if proof.proof_bytes.len() > MAX_PROOF_BYTES {
+        return Ok(false);
+    }
+    use bincode::Options;
+    let nizk_proof: NIZK = match bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .allow_trailing_bytes()
+        .with_limit(MAX_PROOF_BYTES as u64)
+        .deserialize(&proof.proof_bytes)
+    {
+        Ok(p) => p,
+        Err(_) => return Ok(false),
+    };
 
     let pub_input_bytes = build_pub_input_bytes(public_inputs);
 
     let inputs = InputsAssignment::new(&pub_input_bytes)
         .map_err(|e| format!("Failed to create inputs assignment: {:?}", e))?;
 
+    // Spartan's verifier uses assert_eq! on prover-controlled values (claimed
+    // evaluation points, vector lengths), so a malformed proof panics instead
+    // of returning an error. Treat a panic as a rejected proof so that a
+    // malicious user cannot crash the signer.
     let mut transcript = Transcript::new(b"BMuSig2");
-    match nizk_proof.verify(inst, &inputs, &mut transcript, gens) {
-        Ok(()) => Ok(true),
-        Err(_) => Ok(false),
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        nizk_proof.verify(inst, &inputs, &mut transcript, gens)
+    }));
+    match result {
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(_)) | Err(_) => Ok(false),
     }
 }
 
