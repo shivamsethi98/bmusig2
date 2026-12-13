@@ -319,6 +319,7 @@ pub struct BMuSig2User {
     state: Option<BMuSig2UserState>,
     round: u8,
     last_proof_gen_time: Option<std::time::Duration>,
+    last_circuit_load_time: Option<std::time::Duration>,
     nonce_count: usize,
 }
 
@@ -355,6 +356,7 @@ impl BMuSig2User {
             state: None,
             round: 0,
             last_proof_gen_time: None,
+            last_circuit_load_time: None,
             nonce_count,
         }
     }
@@ -367,6 +369,12 @@ impl BMuSig2User {
     /// Get the time spent in NIZK proof generation during the last Round 1 processing
     pub fn get_proof_gen_time(&self) -> Option<std::time::Duration> {
         self.last_proof_gen_time
+    }
+
+    /// Time the user spent loading the circuit from disk in the last issuance
+    /// (part of issuance, not part of proof generation)
+    pub fn get_circuit_load_time(&self) -> Option<std::time::Duration> {
+        self.last_circuit_load_time
     }
 
     /// Compute aggregated public key: X_agg = Σ a_i * X_i
@@ -596,10 +604,18 @@ impl BlindProtocolUser for BMuSig2User {
 
                 // Generate NIZK proof
                 println!("   Generating NIZK proof...");
+                // The user loads the circuit for this issuance itself (a client
+                // that asks for one token has to), then computes the witness
+                // and proves. The two are timed separately.
+                let circuit_load_start = std::time::Instant::now();
+                let circuit = nizk::load_prover_circuit(&self.workspace_root, nonce_count)
+                    .map_err(|e| format!("Circuit load failed: {}", e))?;
+                self.last_circuit_load_time = Some(circuit_load_start.elapsed());
                 let proof_gen_start = std::time::Instant::now();
-                let proof = nizk::prove(&self.workspace_root, &round2.public_inputs, &round2.witness, nonce_count)
+                let proof = nizk::prove_with_circuit(&circuit, &self.workspace_root, &round2.public_inputs, &round2.witness, nonce_count)
                     .map_err(|e| format!("NIZK proof failed: {}", e))?;
                 let proof_gen_time = proof_gen_start.elapsed();
+                drop(circuit);
                 self.last_proof_gen_time = Some(proof_gen_time);
                 println!("   Proof generated ({} bytes) in {:?}", proof.size(), proof_gen_time);
 

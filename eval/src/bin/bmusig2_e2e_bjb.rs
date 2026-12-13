@@ -71,6 +71,7 @@ async fn main() {
     let mut total_verify = std::time::Duration::new(0, 0);
     let mut total_proof_gen = std::time::Duration::new(0, 0);
     let mut total_proof_ver = std::time::Duration::new(0, 0);
+    let mut total_circuit_load = std::time::Duration::new(0, 0);
     let mut last_prove_metrics: Option<ProveMetrics> = None;
     let mut last_verify_metrics: Option<VerifyMetrics> = None;
 
@@ -132,7 +133,15 @@ async fn main() {
         let prove_start = Instant::now();
         let (proof, circuit_inputs, prove_metrics) = nizk::prove(&base_path, &public_inputs, &witness).expect("Prove failed");
         let _prove_time = prove_start.elapsed();
-        total_proof_gen += prove_metrics.groth16_prove_time;
+        // Proof generation = witness generation + Groth16 proving, the same
+        // span the Spartan benchmark reports. The circuit load is part of
+        // issuance but not of proof generation.
+        let trial_proof_gen = prove_metrics.witness_gen_time
+            + prove_metrics.constraint_check_time
+            + prove_metrics.groth16_prove_time;
+        total_proof_gen += trial_proof_gen;
+        total_circuit_load += prove_metrics.circuit_load_time;
+        let trial_circuit_load = prove_metrics.circuit_load_time;
         last_prove_metrics = Some(prove_metrics);
         // Rust public-input order must equal the circuit's public-signal order
         assert_eq!(circuit_inputs, public_inputs.to_vec(), "public input order mismatch");
@@ -161,6 +170,9 @@ async fn main() {
 
         let issuance_time = issuance_start.elapsed();
         total_issuance += issuance_time;
+        println!("TRIAL|bjb|{}|{}|issuance_ms|{}|circuit_load_ms|{}|proof_gen_ms|{}",
+                 num_signers, i + 1, issuance_time.as_millis(),
+                 trial_circuit_load.as_millis(), trial_proof_gen.as_millis());
 
         // 4. Verification Phase (The "Drop-in Replacement" part)
         let final_verify_start = Instant::now();
@@ -180,7 +192,8 @@ async fn main() {
     println!("\n📊 TIMING RESULTS (BJB + Groth16) - Average over {} trials:", trials);
     println!("   ============================================");
     println!("   Issuance Time (Total): {:?}", total_issuance / trials as u32);
-    println!("      └─ Proof Generation: {:?}", total_proof_gen / trials as u32);
+    println!("      └─ Circuit Load (user): {:?}", total_circuit_load / trials as u32);
+    println!("      └─ Proof Generation (witness + prove): {:?}", total_proof_gen / trials as u32);
     println!("      └─ Proof Verification(by all signers): {:?}", total_proof_ver / trials as u32);
     println!("   Verification Time (off-chain): {:?}", total_verify / trials as u32);
 
