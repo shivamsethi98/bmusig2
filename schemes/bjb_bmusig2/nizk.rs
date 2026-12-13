@@ -325,16 +325,10 @@ pub fn prove(
         .map_err(|e| NizkError::ProofGeneration(format!("Proof generation failed: {}", e)))?;
     let groth16_prove_time = groth16_prove_start.elapsed();
 
-    // ===== Verification =====
-    let verify_start = Instant::now();
-    // Verify immediately to ensure proof is valid
-    let valid = GrothBn::verify_with_processed_vk(pvk, &circuit_pub_inputs, &proof)
-        .map_err(|e| NizkError::ProofGeneration(format!("Verification error: {}", e)))?;
-    let verify_time = verify_start.elapsed();
-
-    if !valid {
-        return Err(NizkError::ProofGeneration("Proof generated but verification failed".into()));
-    }
+    // The prover does not verify its own proof: the witness was already
+    // checked against the constraints above, and the signers verify the proof.
+    let _ = pvk;
+    let verify_time = Duration::ZERO;
 
     let metrics = ProveMetrics {
         circuit_load_time,

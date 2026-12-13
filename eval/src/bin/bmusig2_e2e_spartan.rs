@@ -277,6 +277,7 @@ async fn main() -> anyhow::Result<()> {
     // Accumulators for timing across trials
     let mut total_issuance = std::time::Duration::new(0, 0);
     let mut total_proof_gen = std::time::Duration::new(0, 0);
+    let mut total_circuit_load = std::time::Duration::new(0, 0);
     let mut total_proof_ver = std::time::Duration::new(0, 0);
     let mut total_offchain_verify = std::time::Duration::new(0, 0);
     
@@ -328,6 +329,8 @@ async fn main() -> anyhow::Result<()> {
         // Get accurate NIZK proof generation time from protocol internals
         let proof_time = user.get_proof_gen_time().unwrap_or_default();
         total_proof_gen += proof_time;
+        let circuit_load_time = user.get_circuit_load_time().unwrap_or_default();
+        total_circuit_load += circuit_load_time;
         
         // Step 4: Signers verify proof + generate partial signatures
         responses.clear();
@@ -345,6 +348,9 @@ async fn main() -> anyhow::Result<()> {
         let signature = user.finalize().map_err(|e| anyhow::anyhow!(e))?;
         let issuance_time = start.elapsed();
         total_issuance += issuance_time;
+        println!("TRIAL|spartan|{}|{}|issuance_ms|{}|circuit_load_ms|{}|proof_gen_ms|{}",
+                 num_signers, trial + 1, issuance_time.as_millis(),
+                 circuit_load_time.as_millis(), proof_time.as_millis());
         
         if trial == 0 {
             println!("   ✅ Protocol complete in {:?}", issuance_time);
@@ -389,8 +395,15 @@ async fn main() -> anyhow::Result<()> {
     println!("\n📊 TIMING RESULTS (Spartan) - Average over {} trials:", trials);
     println!("   ============================================");
     println!("   Issuance Time (Total):   {:?}", total_issuance / trials as u32);
-    println!("      └─ Proof Generation:  {:?}", total_proof_gen / trials as u32);
+    println!("      └─ Circuit Load (user): {:?}", total_circuit_load / trials as u32);
+    println!("      └─ Proof Generation (witness + prove):  {:?}", total_proof_gen / trials as u32);
     println!("      └─ Proof Verification (per signer): {:?}", total_proof_ver / (trials * num_signers) as u32);
+    println!("TIME|spartan|{}|issuance_ms|{}|circuit_load_ms|{}|proof_gen_ms|{}|proof_ver_ms|{}",
+             num_signers,
+             (total_issuance / trials as u32).as_millis(),
+             (total_circuit_load / trials as u32).as_millis(),
+             (total_proof_gen / trials as u32).as_millis(),
+             (total_proof_ver / trials as u32).as_millis());
     println!("   Off-chain Verify Time:   {:?}", total_offchain_verify / trials as u32);
     
     // Parse last signature for on-chain verification

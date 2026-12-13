@@ -236,6 +236,40 @@ fn compute_witness(
     }
 }
 
+/// The prover's own copy of the circuit: the R1CS instance and the Spartan
+/// generators. A user that asks for one token loads this from disk as part of
+/// that issuance (see `load_prover_circuit`).
+pub struct ProverCircuit {
+    inst: Instance,
+    gens: NIZKGens,
+}
+
+/// Load the circuit for the prover from disk. Unlike `init_circuit*`, which
+/// fills the process-wide copy that long-running signers verify against,
+/// nothing is cached here: every call reads the R1CS file again, the way a
+/// freshly started client would.
+pub fn load_prover_circuit(workspace_root: &str, nonce_count: usize) -> Result<ProverCircuit, String> {
+    if nonce_count != 2 && nonce_count != 4 {
+        return Err("nonce_count must be 2 or 4".to_string());
+    }
+    let (r1cs_rel, _) = get_paths(nonce_count);
+    let r1cs_path = PathBuf::from(workspace_root).join(r1cs_rel);
+    if !r1cs_path.exists() {
+        return Err(format!(
+            "Circuit R1CS file not found at {:?}. Run circom-secq to compile the circuit first.",
+            r1cs_path
+        ));
+    }
+    let inst = load_as_spartan_inst(r1cs_path, num_pub(nonce_count));
+    let gens = NIZKGens::new(
+        inst.inst.get_num_cons(),
+        inst.inst.get_num_vars(),
+        inst.inst.get_num_inputs(),
+    );
+    Ok(ProverCircuit { inst, gens })
+}
+
+/// Prove with the process-wide circuit set up by `init_circuit*`.
 pub fn prove(
     workspace_root: &str,
     public_inputs: &BMuSig2PublicInputs,
@@ -247,7 +281,29 @@ pub fn prove(
         .ok_or("Circuit not initialized. Call init_circuit() first.")?;
     let gens = gens_lock.get()
         .ok_or("Generators not initialized.")?;
+    prove_inner(inst, gens, workspace_root, public_inputs, witness, nonce_count)
+}
 
+/// Prove with a circuit the caller loaded with `load_prover_circuit`.
+/// Covers witness generation and proving, not the circuit load.
+pub fn prove_with_circuit(
+    circuit: &ProverCircuit,
+    workspace_root: &str,
+    public_inputs: &BMuSig2PublicInputs,
+    witness: &BMuSig2Witness,
+    nonce_count: usize,
+) -> Result<BMuSig2Proof, String> {
+    prove_inner(&circuit.inst, &circuit.gens, workspace_root, public_inputs, witness, nonce_count)
+}
+
+fn prove_inner(
+    inst: &Instance,
+    gens: &NIZKGens,
+    workspace_root: &str,
+    public_inputs: &BMuSig2PublicInputs,
+    witness: &BMuSig2Witness,
+    nonce_count: usize,
+) -> Result<BMuSig2Proof, String> {
     let pub_input_bytes = build_pub_input_bytes(public_inputs);
 
     let inputs = InputsAssignment::new(&pub_input_bytes)
