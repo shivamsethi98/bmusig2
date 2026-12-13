@@ -1348,6 +1348,9 @@ mod tests {
         use crate::nizk;
         let base_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
 
+        // One-time Groth16 setup; prove() and verify() use only these keys.
+        nizk::init_circuit_with_nonce_count(base_path, nonce_count).expect("circuit setup failed");
+
         // ---- honest run
         let mut run = run_until_round2(3, nonce_count, 12345);
         let r2 = run.round2.clone();

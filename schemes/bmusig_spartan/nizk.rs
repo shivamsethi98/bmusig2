@@ -119,8 +119,10 @@ pub fn init_circuit_with_nonce_count(workspace_root: &str, nonce_count: usize) -
 
     let gens = NIZKGens::new(num_cons, num_vars, num_inputs);
 
-    circuit_lock.set(inst).map_err(|_| "Circuit already initialized")?;
-    gens_lock.set(gens).map_err(|_| "Generators already initialized")?;
+    // Concurrent callers may race past the check above; both load the same
+    // R1CS, so losing the race to another initializer is fine.
+    let _ = circuit_lock.set(inst);
+    let _ = gens_lock.set(gens);
 
     Ok(())
 }

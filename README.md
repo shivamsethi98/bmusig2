@@ -58,6 +58,17 @@ The circuits changed, so previously generated R1CS/WASM files, proving keys and 
 
 > **Benchmarks:** the circuits are larger than in the previous version (nu extra fixed-base multiplications `alpha_t*G`, and `R'` is now computed from the blinded nonces). Constraint counts, proving times and proof sizes reported earlier must be re-measured.
 
+## Security Notes
+
+Fixes carried over from the earlier `security_fixes` commit (ca910fa, branches `4variant` / `interview`) that still apply to the ν = 4 construction:
+
+- **Groth16 setup.** Proving and verifying keys come from the one-time setup in `init_circuit*`. `prove()` used to generate fresh parameters for every proof and `verify()` preferred the key from the most recent `prove()` call, which hands the prover the simulation trapdoor and lets it "prove" false statements. Both now use only the setup keys. The benchmark still runs that setup in-process; a deployment needs a trusted or subversion-zero-knowledge setup (FW24 §5.1).
+- **Spartan initialization race.** Concurrent `init_circuit*` callers no longer fail when another thread wins the race to set the loaded R1CS.
+
+The other items of that commit are already covered by the ν = 4 code: commit-before-nonces, a signer-built statement, single-use sessions, a hash-to-curve `ek`, independent blinding values and the constrained `Kay()` decomposition. Its masked nonce coefficient (`b = H_non + gamma`) is not ported: the ν = 4 specification hashes the blinded nonces instead.
+
+Known limitations: signatures are Schnorr over secp256k1 but not BIP340-compatible (non-standard generator, untagged challenge hash, no even-y handling, custom key aggregation). The code is a research prototype and has not been audited.
+
 ## Requirements
 
 ### Rust
