@@ -53,7 +53,7 @@ once re-measured on main. Constraint counts are current.
 | `eval/` | End-to-end and gas benchmarks |
 | `DEBUGGING_LOG.md` | Rust ↔ circuit mismatches solved (generator point, byte order, Poseidon constants) |
 
-## Security fixes (see README "Security Notes" and "Audit, December 2026")
+## Security fixes (see `docs/SECURITY.md`)
 
 Nonce coefficient hashed over blinded nonces (fixes the blindness leak in the published
 version; replaces the earlier masked coefficient), independent blinding values, NUMS encryption
